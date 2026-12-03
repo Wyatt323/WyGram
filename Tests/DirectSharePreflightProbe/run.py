@@ -13,7 +13,7 @@ swift='/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctool
 common=[swift,'-swift-version','5','-warnings-as-errors','-module-cache-path',str(out/'module-cache')]
 if a.baseline_directory:common+=['-D','BASELINE']
 if a.platform=='simulator':common+=['-sdk','/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator.sdk','-target','arm64-apple-ios15.0-simulator']
-commands=[common+['-parse-as-library','-emit-module','-emit-library','-static','-module-name','SGAppGroupIdentifier',*[str((a.baseline_directory/f.name) if a.baseline_directory and (a.baseline_directory/f.name).exists() else f) for f in (SOURCE/'Swiftgram/SGAppGroupIdentifier/Sources').glob('*.swift')],'-emit-module-path',str(out/'SGAppGroupIdentifier.swiftmodule'),'-o',str(out/'libSGAppGroupIdentifier.a')],common+['-parse-as-library','-I',str(out),'-L',str(out),'-lSGAppGroupIdentifier',str(HERE/'Probe.swift'),'-o',str(out/'DirectShareStorageProbe')]]
+commands=[common+['-parse-as-library','-emit-module','-emit-library','-static','-module-name','WyGramSupport',*[str((a.baseline_directory/f.name) if a.baseline_directory and (a.baseline_directory/f.name).exists() else f) for f in (SOURCE/'Nagram/WyGramSupport/Sources').glob('*.swift')],'-emit-module-path',str(out/'WyGramSupport.swiftmodule'),'-o',str(out/'libWyGramSupport.a')],common+['-parse-as-library','-I',str(out),'-L',str(out),'-lWyGramSupport',str(HERE/'Probe.swift'),'-o',str(out/'DirectShareStorageProbe')]]
 for i,cmd in enumerate(commands):
  r=subprocess.run(cmd,capture_output=True,text=True);(out/('compile-'+str(i)+'.log')).write_text(r.stdout+r.stderr)
  if r.returncode:print(r.stderr);raise SystemExit(r.returncode)

@@ -1,4 +1,3 @@
-import SGSimpleSettings
 import Foundation
 import UIKit
 import AsyncDisplayKit
@@ -14,6 +13,8 @@ import SemanticStatusNode
 import FileMediaResourceStatus
 import CheckNode
 import MusicAlbumArtResources
+import NagramSensitiveMedia // MARK: NAGRAM
+import NagramTranscription // MARK: NAGRAM
 import AudioBlob
 import ContextUI
 import ChatPresentationInterfaceState
@@ -36,13 +37,14 @@ import AnimatedCountLabelNode
 import AudioWaveform
 import DeviceProximity
 import ShimmeringLinkNode
+import StaticGlassBackground
 
 private struct FetchControls {
     let fetch: (Bool) -> Void
     let cancel: () -> Void
 }
 
-public final class ChatMessageInteractiveFileNode: ASDisplayNode {
+public final class ChatMessageInteractiveFileNode: ASDisplayNode, UIGestureRecognizerDelegate { // MARK: NAGRAM
     public final class Arguments {
         public let context: AccountContext
         public let presentationData: ChatPresentationData
@@ -66,6 +68,8 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
         public let layoutConstants: ChatMessageItemLayoutConstants
         public let constrainedSize: CGSize
         public let controllerInteraction: ChatControllerInteraction
+        /// The style of the message the file belongs to: without a bubble a file sits on the text column.
+        public let bubbleStyle: ChatMessageBubbleStyle
         
         public init(
             context: AccountContext,
@@ -89,7 +93,8 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
             isAttachedContentBlock: Bool,
             layoutConstants: ChatMessageItemLayoutConstants,
             constrainedSize: CGSize,
-            controllerInteraction: ChatControllerInteraction
+            controllerInteraction: ChatControllerInteraction,
+            bubbleStyle: ChatMessageBubbleStyle = .bubble
         ) {
             self.context = context
             self.presentationData = presentationData
@@ -113,6 +118,7 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
             self.layoutConstants = layoutConstants
             self.constrainedSize = constrainedSize
             self.controllerInteraction = controllerInteraction
+            self.bubbleStyle = bubbleStyle
         }
     }
     
@@ -140,6 +146,7 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
     private let consumableContentNode: ASImageNode
     
     private var iconNode: TransformImageNode?
+    private let sensitiveMedia = NagramSensitiveMediaBinding() // MARK: NAGRAM
     public let statusContainerNode: ContextExtractedContentContainingNode
     public var statusNode: SemanticStatusNode?
     private var playbackAudioLevelNode: VoiceBlobNode?
@@ -197,6 +204,9 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
     private var presentationData: ChatPresentationData?
     private var file: TelegramMediaFile?
     private var progressFrame: CGRect?
+    // Bubble mode off: an incoming file's control is a glass circle (an image of it) tinted with the control's colour,
+    // under its glyph.
+    private var statusGlassView: StaticGlassBackgroundView?
     private var streamingCacheStatusFrame: CGRect?
     private var fileIconImage: UIImage?
     private var viewOnceIconImage: UIImage?
@@ -204,6 +214,12 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
     public var audioTranscriptionState: AudioTranscriptionButtonComponent.TranscriptionState = .collapsed
     public var forcedAudioTranscriptionText: TranscribedText?
     private var transcribeDisposable: Disposable?
+    /// The size the preview was drawn for without bubbles (a 44pt row icon), so that it is drawn as master draws it again
+    /// once bubbles come back.
+    private var drawnCompactThumbnailSize: CGSize?
+    /// Redraws the preview for a new size off the main queue; made on the first redraw (never with bubbles).
+    private var compactThumbnailRedrawDisposable: MetaDisposable?
+    
     public var hasExpandedAudioTranscription: Bool {
         if case .expanded = audioTranscriptionState {
             return true
@@ -279,10 +295,12 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
         self.fetchDisposable.dispose()
         self.audioLevelEventsDisposable.dispose()
         self.transcribeDisposable?.dispose()
+        self.compactThumbnailRedrawDisposable?.dispose()
     }
     
     override public func didLoad() {
         let tapRecognizer = UITapGestureRecognizer(target: self, action: #selector(self.fileTap(_:)))
+        tapRecognizer.delegate = self // MARK: NAGRAM
         self.view.addGestureRecognizer(tapRecognizer)
         self.tapRecognizer = tapRecognizer
     }
@@ -304,8 +322,21 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
                 break
         }
     }
+
+    // MARK: NAGRAM — A tap on the warning belongs to its reveal control.
+    public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if let cover = self.sensitiveMedia.cover, let view = touch.view, view.isDescendant(of: cover) {
+            return false
+        }
+        return true
+    }
     
     @objc private func progressPressed() {
+        // MARK: NAGRAM — Opening by the file name also requires revealing a flagged thumbnail.
+        if self.sensitiveMedia.isCovered {
+            self.sensitiveMedia.cover?.sendActions(for: .touchUpInside)
+            return
+        }
         if let _ = self.arguments?.attributes.updatingMedia {
             if let message = self.message {
                 self.context?.account.pendingUpdateMessageManager.cancel(messageId: message.id)
@@ -352,17 +383,35 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
         guard let arguments = self.arguments, let context = self.context, let message = self.message else {
             return
         }
+
+        // MARK: NAGRAM — Custom STT uses its own provider limits while preserving media boundaries.
+        let useCustomTranscription = NagramTranscriptionService.isEnabled
+        let clientTranscription = message.attributes.first(where: { $0 is AudioTranscriptionMessageAttribute }) as? AudioTranscriptionMessageAttribute
+        let useManagedTranscription = useCustomTranscription || (clientTranscription?.requestId != nil && (clientTranscription?.source == .local || clientTranscription?.source == .external))
+        if useManagedTranscription {
+            guard message.id.namespace == Namespaces.Message.Cloud,
+                  message.id.peerId.namespace != Namespaces.Peer.SecretChat,
+                  message.minAutoremoveOrClearTimeout != viewOnceTimeout,
+                  !arguments.presentationData.isPreview,
+                  arguments.file.isVoice || arguments.file.isInstantVideo else {
+                return
+            }
+        }
         
-        if /*!context.isPremium,*/ case .inProgress = self.audioTranscriptionState {
-            return
+        if !useCustomTranscription && !context.isPremium, case .inProgress = self.audioTranscriptionState {
+            // MARK: NAGRAM — A persisted client request can outlive its task after a process restart.
+            let canRetryInterruptedRequest = clientTranscription?.requestId != nil && clientTranscription?.id == 0 && clientTranscription?.isPending == true && self.transcribeDisposable == nil && !NagramTranscriptionService.shared.isTranscribing(context: context, messageId: message.id)
+            if !canRetryInterruptedRequest {
+                return
+            }
         }
         
         let presentationData = context.sharedContext.currentPresentationData.with { $0 }
         let premiumConfiguration = PremiumConfiguration.with(appConfiguration: arguments.context.currentAppConfiguration.with { $0 })
         
         let transcriptionText = self.forcedAudioTranscriptionText ?? transcribedText(message: EngineMessage(message))
-        // MARK: Swiftgram
-        if transcriptionText == nil && false {
+        // MARK: NAGRAM — Telegram subscriptions and trial quotas apply only to the default provider.
+        if !useCustomTranscription && transcriptionText == nil && !arguments.associatedData.alwaysDisplayTranscribeButton.providedByGroupBoost {
             if premiumConfiguration.audioTransciptionTrialCount > 0 {
                 if !arguments.associatedData.isPremium {
                     if self.presentAudioTranscriptionTooltip(finished: false) {
@@ -421,7 +470,33 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
                 self.audioTranscriptionState = .inProgress
                 self.requestUpdateLayout(true)
                 
-                if context.sharedContext.immediateExperimentalUISettings.localTranscription || !arguments.associatedData.isPremium || SGSimpleSettings.shared.transcriptionBackend == SGSimpleSettings.TranscriptionBackend.apple.rawValue {
+                // MARK: NAGRAM — The service owns the request; this node only observes its state.
+                if useManagedTranscription {
+                    let messageId = message.id
+                    let disposable = MetaDisposable()
+                    self.transcribeDisposable = disposable
+                    disposable.set((NagramTranscriptionService.shared.transcribe(context: context, messageId: messageId, force: !useCustomTranscription)
+                    |> deliverOnMainQueue).startStrict(next: { [weak self] state in
+                        guard let self, self.message?.id == messageId else {
+                            return
+                        }
+                        switch state {
+                        case .inProgress:
+                            self.audioTranscriptionState = .inProgress
+                        case .completed:
+                            self.transcribeDisposable?.dispose()
+                            self.transcribeDisposable = nil
+                            self.audioTranscriptionState = .expanded
+                        case let .failed(error):
+                            self.transcribeDisposable?.dispose()
+                            self.transcribeDisposable = nil
+                            self.audioTranscriptionState = .collapsed
+                            self.arguments?.controllerInteraction.displayUndo(.info(title: nil, text: error, timeout: nil, customUndoText: nil))
+                        }
+                        self.requestUpdateLayout(true)
+                        self.updateTranscriptionExpanded?(self.audioTranscriptionState)
+                    }))
+                } else if context.sharedContext.immediateExperimentalUISettings.localTranscription {
                     let appLocale = presentationData.strings.baseLanguageCode
                     
                     let signal: Signal<LocallyTranscribedAudio?, NoError> = context.engine.data.get(TelegramEngine.EngineData.Item.Messages.Message(id: message.id))
@@ -453,8 +528,7 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
                         guard let result = result else {
                             return .single(nil)
                         }
-                        
-                        return transcribeAudio(path: result, appLocale: arguments.controllerInteraction.sgGetChatPredictedLang() ?? appLocale)
+                        return transcribeAudio(path: result, appLocale: appLocale)
                     }
                     
                     self.transcribeDisposable = (signal
@@ -576,8 +650,8 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
         let audioTranscriptionState = self.audioTranscriptionState
         let forcedAudioTranscriptionText = self.forcedAudioTranscriptionText
         
-        return { arguments in
-            return (CGFloat.greatestFiniteMagnitude, { constrainedSize in
+        return { [weak self] arguments in
+            return (CGFloat.greatestFiniteMagnitude, { [weak self] constrainedSize in
                 let titleFont = Font.regular(floor(arguments.presentationData.fontSize.baseDisplaySize * 16.0 / 17.0))
                 let descriptionFont = Font.with(size: floor(arguments.presentationData.fontSize.baseDisplaySize * 13.0 / 17.0), design: .regular, weight: .regular, traits: [.monospacedNumbers])
                 let durationFont = Font.regular(floor(arguments.presentationData.fontSize.baseDisplaySize * 11.0 / 17.0))
@@ -606,6 +680,9 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
                     hasThumbnail = largestImageRepresentation(file.previewRepresentations) != nil || file.immediateThumbnailData != nil || file.mimeType.hasPrefix("image/")
                     hasThumbnailImage = hasThumbnail
                 }
+                // Without bubbles a file with a preview is a row like any other file, its preview the size of the round
+                // icon, so the names of a run of files line up and every row is as tall.
+                let isCompactThumbnail = hasThumbnail && arguments.bubbleStyle == .bubbleless && !arguments.isAttachedContentBlock
                 
                 if mediaUpdated {
                     if hasThumbnailImage {
@@ -745,13 +822,13 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
                 }
                 
                 var textConstrainedSize = CGSize(width: constrainedSize.width - 44.0 - 8.0, height: constrainedSize.height)
-                if hasThumbnail {
+                if hasThumbnail && !isCompactThumbnail {
                     textConstrainedSize.width -= 80.0
                 }
                 
                 let streamingProgressDiameter: CGFloat = 20.0
                 
-                let (titleLayout, titleApply) = titleAsyncLayout(TextNodeLayoutArguments(attributedString: titleString, backgroundColor: nil, maximumNumberOfLines: hasThumbnail ? 2 : 1, truncationType: .middle, constrainedSize: textConstrainedSize, alignment: .natural, cutout: nil, insets: UIEdgeInsets()))
+                let (titleLayout, titleApply) = titleAsyncLayout(TextNodeLayoutArguments(attributedString: titleString, backgroundColor: nil, maximumNumberOfLines: hasThumbnail && !isCompactThumbnail ? 2 : 1, truncationType: .middle, constrainedSize: textConstrainedSize, alignment: .natural, cutout: nil, insets: UIEdgeInsets()))
                 let (descriptionLayout, descriptionApply) = descriptionAsyncLayout(TextNodeLayoutArguments(attributedString: descriptionString, backgroundColor: nil, maximumNumberOfLines: 1, truncationType: .middle, constrainedSize: textConstrainedSize, alignment: .natural, cutout: nil, insets: UIEdgeInsets()))
                 
                 let isViewOnceMessage = isVoice && arguments.message.minAutoremoveOrClearTimeout == viewOnceTimeout
@@ -769,13 +846,20 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
                 var textString: NSAttributedString?
                 var updatedAudioTranscriptionState: AudioTranscriptionButtonComponent.TranscriptionState?
                 
+                // MARK: NAGRAM — Existing transcripts stay readable when the provider changes.
+                let transcribedText = forcedAudioTranscriptionText ?? transcribedText(message: EngineMessage(arguments.message))
+
                 var displayTranscribe = false
                 if Namespaces.Message.allNonRegular.contains(arguments.message.id.namespace) {
                     displayTranscribe = false
                 } else if arguments.message.id.peerId.namespace != Namespaces.Peer.SecretChat && !isViewOnceMessage && !arguments.presentationData.isPreview {
                     let premiumConfiguration = PremiumConfiguration.with(appConfiguration: arguments.context.currentAppConfiguration.with { $0 })
-                    // MARK: Swiftgram
-                    if arguments.associatedData.isPremium || arguments.associatedData.alwaysDisplayTranscribeButton.providedByGroupBoost || true {
+                    // MARK: NAGRAM — Custom STT is available without Telegram Premium or a trial.
+                    if let result = transcribedText, case .success = result {
+                        displayTranscribe = true
+                    } else if NagramTranscriptionService.isEnabled {
+                        displayTranscribe = arguments.message.id.namespace == Namespaces.Message.Cloud
+                    } else if arguments.associatedData.isPremium || arguments.associatedData.alwaysDisplayTranscribeButton.providedByGroupBoost {
                         displayTranscribe = true
                     } else if premiumConfiguration.audioTransciptionTrialCount > 0 {
                         if arguments.incoming {
@@ -792,8 +876,6 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
                     }
                 }
                 
-                let transcribedText = forcedAudioTranscriptionText ?? transcribedText(message: EngineMessage(arguments.message))
-                
                 switch audioTranscriptionState {
                 case .inProgress:
                     if transcribedText != nil {
@@ -804,8 +886,17 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
                 }
                 
                 let currentTime = Int32(Date().timeIntervalSince1970)
-                if transcribedText == nil, let cooldownUntilTime = arguments.associatedData.audioTranscriptionTrial.cooldownUntilTime, cooldownUntilTime > currentTime, { return false }() /* MARK: Swiftgram */ {
+                // MARK: NAGRAM — Switching to custom STT clears a Telegram trial lock.
+                if NagramTranscriptionService.isEnabled, case .locked = audioTranscriptionState {
+                    updatedAudioTranscriptionState = .collapsed
+                }
+                if !NagramTranscriptionService.isEnabled, transcribedText == nil, let cooldownUntilTime = arguments.associatedData.audioTranscriptionTrial.cooldownUntilTime, cooldownUntilTime > currentTime {
                     updatedAudioTranscriptionState = .locked
+                }
+                // MARK: NAGRAM — Restore progress for menu requests and nodes recreated after scrolling.
+                if let transcription = arguments.message.attributes.first(where: { $0 is AudioTranscriptionMessageAttribute }) as? AudioTranscriptionMessageAttribute,
+                   transcription.requestId != nil && transcription.isPending && transcription.text.isEmpty {
+                    updatedAudioTranscriptionState = .inProgress
                 }
                 
                 let effectiveAudioTranscriptionState = updatedAudioTranscriptionState ?? audioTranscriptionState
@@ -867,7 +958,10 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
                 
                 if hasThumbnail {
                     let currentIconFrame: CGRect
-                    if arguments.isAttachedContentBlock {
+                    if isCompactThumbnail {
+                        currentIconFrame = CGRect(origin: CGPoint(), size: CGSize(width: chatMessageBubblelessFileThumbnailSize, height: chatMessageBubblelessFileThumbnailSize))
+                        controlAreaWidth = currentIconFrame.maxX + 8.0
+                    } else if arguments.isAttachedContentBlock {
                         currentIconFrame = CGRect(origin: CGPoint(x: 0.0, y: 0.0), size: CGSize(width: 59.0, height: 59.0))
                         controlAreaWidth = 71.0
                     } else {
@@ -890,8 +984,10 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
                         )
                         controlAreaWidth = progressFrame.maxX + 8.0
                     } else {
+                        // Without bubbles there is no bubble padding around a file: its control starts on the text
+                        // column.
                         progressFrame = CGRect(
-                            origin: CGPoint(x: 3.0, y: isVoice ? -3.0 : 0.0),
+                            origin: CGPoint(x: arguments.bubbleStyle.isBubbleless ? 0.0 : 3.0, y: isVoice ? -3.0 : 0.0),
                             size: CGSize(width: progressDiameter, height: progressDiameter)
                         )
                         controlAreaWidth = progressFrame.maxX + 8.0
@@ -979,7 +1075,7 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
                 
                 var minLayoutWidth: CGFloat
                 if hasThumbnail {
-                    minLayoutWidth = max(titleLayout.size.width, descriptionMaxWidth) + 86.0
+                    minLayoutWidth = max(titleLayout.size.width, descriptionMaxWidth) + (isCompactThumbnail ? chatMessageBubblelessFileThumbnailSize + 8.0 : 86.0)
                 } else if isVoice {
                     let descriptionAndStatusWidth = descriptionLayout.size.width
                     
@@ -1014,11 +1110,12 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
                     viewOnceIconImage = principalGraphics.radialIndicatorViewOnceIcon
                 }
                 
-                return (minLayoutWidth, { boundingWidth in
+                return (minLayoutWidth, { [weak self] boundingWidth in
                     let titleAndDescriptionHeight = titleLayout.size.height - 1.0 + descriptionLayout.size.height
                     
                     let normHeight: CGFloat
-                    if hasThumbnail {
+                    // A compact preview is a row like any other file's: its text centres on the 44pt icon.
+                    if hasThumbnail && !isCompactThumbnail {
                         if arguments.isAttachedContentBlock {
                             normHeight = 58.0
                         } else {
@@ -1037,7 +1134,7 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
                     }
                     
                     var fittedLayoutSize: CGSize
-                    if hasThumbnail {
+                    if hasThumbnail && !isCompactThumbnail {
                         let textSizes = titleFrame.union(descriptionFrame).size
                         fittedLayoutSize = CGSize(width: textSizes.width + controlAreaWidth, height: 59.0)
                     } else if isVoice {
@@ -1402,9 +1499,11 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
                             
                             if let iconFrame = iconFrame {
                                 let iconNode: TransformImageNode
+                                var isNewIconNode = false
                                 if let current = strongSelf.iconNode {
                                     iconNode = current
                                 } else {
+                                    isNewIconNode = true
                                     iconNode = TransformImageNode()
                                     strongSelf.iconNode = iconNode
                                     strongSelf.insertSubnode(iconNode, at: 0)
@@ -1412,11 +1511,51 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
                                     let apply = iconNode.asyncLayout()(arguments)
                                     apply()
                                 }
+                                // Without bubbles the preview is drawn for its row icon's size; back in bubbles, as above.
+                                let compactThumbnailSize: CGSize? = isCompactThumbnail ? iconFrame.size : nil
+                                if strongSelf.drawnCompactThumbnailSize != compactThumbnailSize {
+                                    strongSelf.drawnCompactThumbnailSize = compactThumbnailSize
+                                    let imageSize = compactThumbnailSize ?? CGSize(width: 74.0, height: 74.0)
+                                    let imageArguments = TransformImageArguments(corners: ImageCorners(radius: compactThumbnailSize != nil ? chatMessageBubblelessFileThumbnailCornerRadius : 8.0), imageSize: imageSize, boundingSize: imageSize, intrinsicInsets: UIEdgeInsets(), emptyColor: messageTheme.mediaPlaceholderColor)
+                                    let iconLayout = iconNode.asyncLayout()
+                                    if isNewIconNode {
+                                        // Nothing is drawn yet, so this only sets the size the signal below draws for.
+                                        iconLayout(imageArguments)()
+                                    } else {
+                                        // A drawn preview is drawn again for its new size, which runs its transform:
+                                        // off the main queue, as a layout pass would.
+                                        let redrawDisposable: MetaDisposable
+                                        if let current = strongSelf.compactThumbnailRedrawDisposable {
+                                            redrawDisposable = current
+                                        } else {
+                                            redrawDisposable = MetaDisposable()
+                                            strongSelf.compactThumbnailRedrawDisposable = redrawDisposable
+                                        }
+                                        redrawDisposable.set((Signal<() -> Void, NoError> { subscriber in
+                                            subscriber.putNext(iconLayout(imageArguments))
+                                            subscriber.putCompletion()
+                                            return EmptyDisposable
+                                        }
+                                        |> runOn(Queue.concurrentDefaultQueue())
+                                        |> deliverOnMainQueue).startStrict(next: { apply in
+                                            apply()
+                                        }))
+                                    }
+                                }
                                 if let updateImageSignal = updateImageSignal {
                                     iconNode.setSignal(updateImageSignal)
                                 }
                                 iconNode.frame = iconFrame
+                                // MARK: NAGRAM
+                                strongSelf.sensitiveMedia.update(context: arguments.context, peerId: arguments.message.id.peerId, identity: arguments.message.id, media: .file(arguments.file), isThumbnail: true, display: .smallest, allowsPersistentCache: EngineMessage(arguments.message).allowsSensitiveMediaDiskCache) { [weak iconNode] cover in
+                                    guard let iconNode else { return }
+                                    iconNode.view.addSubview(cover)
+                                    cover.frame = iconNode.bounds
+                                    cover.layer.cornerRadius = compactThumbnailSize != nil ? chatMessageBubblelessFileThumbnailCornerRadius : 8.0
+                                    cover.clipsToBounds = true
+                                }
                             } else if let iconNode = strongSelf.iconNode {
+                                strongSelf.sensitiveMedia.reset() // MARK: NAGRAM
                                 iconNode.removeFromSupernode()
                                 strongSelf.iconNode = nil
                             }
@@ -1785,8 +1924,9 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
             }
         }
         
-        let backgroundNodeColor: UIColor
+        var backgroundNodeColor: UIColor
         let foregroundNodeColor: UIColor
+        var statusGlassTint: UIColor?
         if self.iconNode != nil {
             backgroundNodeColor = presentationData.theme.theme.chat.message.mediaOverlayControlColors.fillColor
             foregroundNodeColor = .white
@@ -1794,8 +1934,15 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
             backgroundNodeColor = arguments.customTintColor ?? messageTheme.mediaActiveControlColor
             if incoming && messageTheme.mediaActiveControlColor.rgb != 0xffffff {
                 foregroundNodeColor = .white
+            } else if arguments.bubbleStyle.isBubbleless {
+                // Without bubbles a cut-out glyph would show no bubble through it: it takes the page's colour.
+                foregroundNodeColor = bubblelessPageColor(presentationData.theme.theme)
             } else {
                 foregroundNodeColor = .clear
+            }
+            if incoming && arguments.bubbleStyle.isBubbleless && arguments.customTintColor == nil {
+                statusGlassTint = backgroundNodeColor
+                backgroundNodeColor = .clear
             }
         }
 
@@ -1832,6 +1979,39 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
             statusNode.frame = CGRect(origin: CGPoint(), size: progressFrame.size)
         } else if let statusNode = self.statusNode {
             statusNode.backgroundNodeColor = backgroundNodeColor
+            // The glyph's colour follows the bubble mode (above); written only when it changes.
+            if statusNode.foregroundNodeColor != foregroundNodeColor {
+                statusNode.foregroundNodeColor = foregroundNodeColor
+            }
+        }
+        
+        if let statusGlassTint, let statusNode = self.statusNode {
+            let glassView: StaticGlassBackgroundView
+            if let current = self.statusGlassView {
+                glassView = current
+            } else {
+                glassView = StaticGlassBackgroundView()
+                glassView.isUserInteractionEnabled = false
+                self.statusGlassView = glassView
+                if animated {
+                    glassView.layer.animateScale(from: 0.1, to: 1.0, duration: 0.2)
+                }
+            }
+            // Under the glyph, also when the control is made anew.
+            self.statusContainerNode.contentNode.view.insertSubview(glassView, belowSubview: statusNode.view)
+            let glassFrame = CGRect(origin: CGPoint(), size: progressFrame.size)
+            glassView.frame = glassFrame
+            glassView.update(size: glassFrame.size, cornerRadius: glassFrame.height * 0.5, isDark: presentationData.theme.theme.overallDarkAppearance, tint: .color(statusGlassTint))
+        } else if let glassView = self.statusGlassView {
+            self.statusGlassView = nil
+            if animated {
+                glassView.layer.animateScale(from: 1.0, to: 0.1, duration: 0.2, removeOnCompletion: false)
+                glassView.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.2, removeOnCompletion: false, completion: { [weak glassView] _ in
+                    glassView?.removeFromSuperview()
+                })
+            } else {
+                glassView.removeFromSuperview()
+            }
         }
         
         let effectsEnabled = self.context?.sharedContext.energyUsageSettings.fullTranslucency ?? true
@@ -1878,6 +2058,9 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
             }
         } else if let streamingStatusNode = self.streamingStatusNode {
             streamingStatusNode.backgroundNodeColor = backgroundNodeColor
+            if streamingStatusNode.foregroundNodeColor != foregroundNodeColor {
+                streamingStatusNode.foregroundNodeColor = foregroundNodeColor
+            }
         }
         
         if let statusNode = self.statusNode {
@@ -1920,6 +2103,10 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
         var cutoutFrame = streamingCacheStatusFrame.insetBy(dx: -(1.0 + UIScreenPixel), dy: -(1.0 + UIScreenPixel)).offsetBy(dx: progressFrame.minX - 6.0, dy: progressFrame.minY)
         if file.isVoice {
             cutoutFrame.origin.y += 6.0
+        }
+        if arguments.bubbleStyle.isBubbleless {
+            // In the status node's own coordinates, wherever the control sits (without bubbles, on the text column).
+            cutoutFrame = streamingCacheStatusFrame.insetBy(dx: -(1.0 + UIScreenPixel), dy: -(1.0 + UIScreenPixel)).offsetBy(dx: -progressFrame.minX, dy: -progressFrame.minY)
         }
         
         if (streamingState == .none && self.selectionNode == nil) || presentationData.isPreview {
@@ -2083,6 +2270,7 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
     }
     
     public func transitionNode(media: EngineRawMedia) -> (ASDisplayNode, CGRect, () -> (UIView?, UIView?))? {
+        guard !self.sensitiveMedia.isCovered else { return nil } // MARK: NAGRAM
         if let iconNode = self.iconNode, let file = self.file, file.isEqual(to: media) {
             return (iconNode, iconNode.bounds, { [weak iconNode] in
                 return (iconNode?.view.snapshotContentTree(unhide: true), nil)
@@ -2122,6 +2310,10 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
     }
     
     override public func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        // MARK: NAGRAM
+        if self.iconNode?.isHidden == false, let cover = self.sensitiveMedia.cover, let result = cover.hitTest(self.view.convert(point, to: cover), with: event) {
+            return result
+        }
         if self.dateAndStatusNode.supernode != nil {
             if let result = self.dateAndStatusNode.hitTest(self.view.convert(point, to: self.dateAndStatusNode.view), with: event) {
                 return result
@@ -2141,6 +2333,10 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
     }
     
     public func hasTapAction(at point: CGPoint) -> Bool {
+        // MARK: NAGRAM
+        if let cover = self.sensitiveMedia.cover, let _ = cover.hitTest(self.view.convert(point, to: cover), with: nil) {
+            return true
+        }
         if let _ = self.dateAndStatusNode.hitTest(self.view.convert(point, to: self.dateAndStatusNode.view), with: nil) {
             return true
         }

@@ -418,11 +418,11 @@ public final class ChatTextInputPanelComponent: Component {
                     deleteMessages: { _, _, f in
                         f(.default)
                     },
-                    forwardSelectedMessages: { _ in
+                    forwardSelectedMessages: {
                     },
                     forwardCurrentForwardMessages: {
                     },
-                    forwardMessages: { _, _ in
+                    forwardMessages: { _ in
                     },
                     updateForwardOptionsState: { _ in
                     },
@@ -580,6 +580,8 @@ public final class ChatTextInputPanelComponent: Component {
                     finishMediaRecording: { _ in
                     },
                     stopMediaRecording: {
+                    },
+                    stopIncomingStreamingMessage: {
                     },
                     lockMediaRecording: {
                     },

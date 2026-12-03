@@ -69,7 +69,6 @@ typedef enum
     SQueue *_queue;
         
     AVCaptureDevicePosition _preferredPosition;
-    bool _startWithRearCam;
     TGVideoCameraPipeline *_capturePipeline;
     NSURL *_url;
     
@@ -87,6 +86,8 @@ typedef enum
     TGModernButton *_switchButton;
     
     UIView *_wrapperView;
+    CGFloat _circleBandMinX;
+    CGFloat _circleBandWidth;
     
     UIView *_blurView;
     
@@ -154,8 +155,9 @@ typedef enum
 @end
 
 @implementation TGVideoMessageCaptureController
-# pragma mark - Swiftgram
-- (instancetype)initWithContext:(id<LegacyComponentsContext>)context forStory:(bool)forStory assets:(TGVideoMessageCaptureControllerAssets *)assets transitionInView:(UIView *(^)(void))transitionInView parentController:(TGViewController *)parentController controlsFrame:(CGRect)controlsFrame isAlreadyLocked:(bool (^)(void))isAlreadyLocked liveUploadInterface:(id<TGLiveUploadInterface>)liveUploadInterface pallete:(TGModernConversationInputMicPallete *)pallete slowmodeTimestamp:(int32_t)slowmodeTimestamp slowmodeView:(UIView *(^)(void))slowmodeView canSendSilently:(bool)canSendSilently canSchedule:(bool)canSchedule reminder:(bool)reminder startWithRearCam:(bool)startWithRearCam
+
+// MARK: NAGRAM - Configure the initial camera before capture starts.
+- (instancetype)initWithContext:(id<LegacyComponentsContext>)context forStory:(bool)forStory initialFrontCamera:(bool)initialFrontCamera assets:(TGVideoMessageCaptureControllerAssets *)assets transitionInView:(UIView *(^)(void))transitionInView parentController:(TGViewController *)parentController controlsFrame:(CGRect)controlsFrame isAlreadyLocked:(bool (^)(void))isAlreadyLocked liveUploadInterface:(id<TGLiveUploadInterface>)liveUploadInterface pallete:(TGModernConversationInputMicPallete *)pallete slowmodeTimestamp:(int32_t)slowmodeTimestamp slowmodeView:(UIView *(^)(void))slowmodeView canSendSilently:(bool)canSendSilently canSchedule:(bool)canSchedule reminder:(bool)reminder
 {
     self = [super initWithContext:context];
     if (self != nil)
@@ -177,13 +179,8 @@ typedef enum
         _queue = [[SQueue alloc] init];
         
         _previousDuration = 0.0;
-#pragma mark - Swiftgram
-        if (startWithRearCam) {
-            _preferredPosition = AVCaptureDevicePositionBack;
-        } else {
-            _preferredPosition = AVCaptureDevicePositionFront;
-        }
-        _startWithRearCam = startWithRearCam;
+        // MARK: NAGRAM - Keep in-recording camera changes local to this capture.
+        _preferredPosition = initialFrontCamera ? AVCaptureDevicePositionFront : AVCaptureDevicePositionBack;
         
         self.isImportant = true;
         _controlsFrame = controlsFrame;
@@ -321,14 +318,21 @@ typedef enum
         }
     }
     
-    CGFloat minSide = MIN(_wrapperView.frame.size.width, _wrapperView.frame.size.height);
+    // iPhone Duo: one side's safe inset is the side strip, with the status corner at its end; the circle is sized
+    // and centred in the band beside it. With equal side insets the band is the whole width, as before.
+    UIEdgeInsets safeAreaInset = [_context safeAreaInset];
+    bool sideInsetsDiffer = safeAreaInset.left != safeAreaInset.right;
+    _circleBandMinX = sideInsetsDiffer ? safeAreaInset.left : 0.0f;
+    _circleBandWidth = _wrapperView.frame.size.width - (sideInsetsDiffer ? safeAreaInset.left + safeAreaInset.right : 0.0f);
+    
+    CGFloat minSide = MIN(_circleBandWidth, _wrapperView.frame.size.height);
     bool isSE = _wrapperView.frame.size.width == 320.0 || _wrapperView.frame.size.height == 320.0;
     CGFloat diameter = isSE ? 216.0 : MIN(404.0, minSide - 24.0f);
     CGFloat shadowSize = 21.0f;
     
     CGFloat circleWrapperViewLength = diameter + shadowSize * 2.0;
     _circleWrapperView = [[UIView alloc] initWithFrame:(CGRect){
-        .origin.x = (_wrapperView.bounds.size.width - circleWrapperViewLength) / 2.0f,
+        .origin.x = _circleBandMinX + (_circleBandWidth - circleWrapperViewLength) / 2.0f,
         .origin.y = _wrapperView.bounds.size.height + circleWrapperViewLength * 0.3f,
         .size.width = circleWrapperViewLength,
         .size.height = circleWrapperViewLength
@@ -606,7 +610,7 @@ typedef enum
     _circleWrapperView.transform = CGAffineTransformMakeScale(0.3f, 0.3f);
     
     CGPoint targetPosition = (CGPoint){
-        .x = _wrapperView.frame.size.width / 2.0f,
+        .x = _circleBandMinX + _circleBandWidth / 2.0f,
         .y = _wrapperView.frame.size.height / 2.0f - _controlsView.frame.size.height
     };
 #pragma clang diagnostic push
@@ -1066,7 +1070,7 @@ typedef enum
     CGFloat minSize = MIN(thumbnailImage.size.width, thumbnailImage.size.height);
     CGFloat maxSize = MAX(thumbnailImage.size.width, thumbnailImage.size.height);
     
-    bool mirrored = !_startWithRearCam;
+    bool mirrored = true;
     UIImageOrientation orientation = [self orientationForThumbnailWithTransform:_capturePipeline.videoTransform mirrored:mirrored];
     
     UIImage *image = TGPhotoEditorCrop(thumbnailImage, nil, orientation, 0.0f, CGRectMake((maxSize - minSize) / 2.0f, 0.0f, minSize, minSize), mirrored, CGSizeMake(240.0f, 240.0f), thumbnailImage.size, true);
@@ -1085,7 +1089,7 @@ typedef enum
         
         if (trimStartValue > DBL_EPSILON || trimEndValue < _duration - DBL_EPSILON)
         {
-            adjustments = [TGVideoEditAdjustments editAdjustmentsWithOriginalSize:dimensions cropRect:CGRectMake(0.0f, 0.0f, dimensions.width, dimensions.height) cropOrientation:UIImageOrientationUp cropRotation:0.0 cropLockedAspectRatio:1.0 cropMirrored:false trimStartValue:trimStartValue trimEndValue:trimEndValue toolValues:nil paintingData:nil sendAsGif:false sendAsTelescope:false preset:TGMediaVideoConversionPresetVideoMessage];
+            adjustments = [TGVideoEditAdjustments editAdjustmentsWithOriginalSize:dimensions cropRect:CGRectMake(0.0f, 0.0f, dimensions.width, dimensions.height) cropOrientation:UIImageOrientationUp cropRotation:0.0 cropLockedAspectRatio:1.0 cropMirrored:false trimStartValue:trimStartValue trimEndValue:trimEndValue toolValues:nil paintingData:nil sendAsGif:false preset:TGMediaVideoConversionPresetVideoMessage];
             
             duration = trimEndValue - trimStartValue;
         }

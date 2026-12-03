@@ -38,6 +38,24 @@ private func hasHorizontalGestures(_ view: UIView, point: CGPoint?) -> Horizonta
     }
 }
 
+/// A view whose own tap tolerates some drift (the chat title, a navigation bar's buttons): a navigation swipe that starts
+/// on it validates only past `interactiveTransitionMinimumMovement` points, not after the usual 2pt, so a tap that drifts
+/// a little sideways stays a tap, and a real swipe from it still navigates back.
+public protocol InteractiveTransitionGestureRecognizerTapTarget: AnyObject {
+    var interactiveTransitionMinimumMovement: CGFloat { get }
+}
+
+private func interactiveTransitionMinimumMovement(_ view: UIView) -> CGFloat? {
+    var current: UIView? = view
+    while let view = current {
+        if let target = view as? InteractiveTransitionGestureRecognizerTapTarget {
+            return target.interactiveTransitionMinimumMovement
+        }
+        current = view.superview
+    }
+    return nil
+}
+
 public struct InteractiveTransitionGestureRecognizerDirections: OptionSet {
     public var rawValue: Int
     
@@ -65,12 +83,21 @@ public class InteractiveTransitionGestureRecognizer: UIPanGestureRecognizer {
     private let allowedDirections: (CGPoint) -> InteractiveTransitionGestureRecognizerDirections
     
     private var validatedGesture = false
+    private var minimumCenterMovement: CGFloat = 2.0
     private var firstLocation: CGPoint = CGPoint()
-    private var currentAllowedDirections: InteractiveTransitionGestureRecognizerDirections = []
+    public private(set) var currentAllowedDirections: InteractiveTransitionGestureRecognizerDirections = []
+    // MARK: NAGRAM
+    private let requiresClearHorizontalIntent: Bool
+    public var sharesCenterSwipesWithRowActions = false
     
-    public init(target: Any?, action: Selector?, allowedDirections: @escaping (CGPoint) -> InteractiveTransitionGestureRecognizerDirections, edgeWidth: InteractiveTransitionGestureRecognizerEdgeWidth = .constant(16.0)) {
+    /// The view whose restrictions (horizontal gestures, `disablesInteractiveTransitionGestureRecognizer…`) apply at a
+    /// point, when it is not the one `view.hitTest` returns (a container that takes every touch during a transition).
+    public var gestureRestrictionsHitTest: ((CGPoint, UIEvent?) -> UIView?)?
+    
+    public init(target: Any?, action: Selector?, allowedDirections: @escaping (CGPoint) -> InteractiveTransitionGestureRecognizerDirections, edgeWidth: InteractiveTransitionGestureRecognizerEdgeWidth = .constant(16.0), requiresClearHorizontalIntent: Bool = false) {
         self.allowedDirections = allowedDirections
         self.edgeWidth = edgeWidth
+        self.requiresClearHorizontalIntent = requiresClearHorizontalIntent
         
         super.init(target: target, action: action)
         
@@ -82,11 +109,32 @@ public class InteractiveTransitionGestureRecognizer: UIPanGestureRecognizer {
         super.reset()
         
         self.validatedGesture = false
+        self.minimumCenterMovement = 2.0
         self.currentAllowedDirections = []
     }
 
     public func cancel() {
         self.state = .cancelled
+    }
+
+    // MARK: NAGRAM
+    static func horizontalIntentState(absTranslationX: CGFloat, absTranslationY: CGFloat, sharesSwipeWithRowActions: Bool) -> UIGestureRecognizer.State {
+        if absTranslationX > 8.0 && absTranslationX > absTranslationY * 2.5 {
+            return .began
+        }
+        let totalMovement = hypot(absTranslationX, absTranslationY)
+        if sharesSwipeWithRowActions {
+            if totalMovement > 12.0 && absTranslationX > absTranslationY {
+                return .began
+            }
+            // The row waits for us to fail. Release a vertical swipe when the row itself rejects it.
+            if absTranslationY > 10.0 && absTranslationY >= absTranslationX {
+                return .failed
+            }
+        } else if (absTranslationY > 4.0 && absTranslationY * 1.5 > absTranslationX) || totalMovement > 12.0 {
+            return .failed
+        }
+        return .possible
     }
     
     override public func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -103,7 +151,8 @@ public class InteractiveTransitionGestureRecognizer: UIPanGestureRecognizer {
         
         self.firstLocation = point
         
-        if let target = self.view?.hitTest(self.firstLocation, with: event) {
+        if let target = self.gestureRestrictionsHitTest?(self.firstLocation, event) ?? self.view?.hitTest(self.firstLocation, with: event) {
+            self.minimumCenterMovement = max(2.0, interactiveTransitionMinimumMovement(target) ?? 2.0)
             let horizontalGestures = hasHorizontalGestures(target, point: self.view?.convert(self.firstLocation, to: target))
             switch horizontalGestures {
             case .some, .strict:
@@ -176,7 +225,27 @@ public class InteractiveTransitionGestureRecognizer: UIPanGestureRecognizer {
                     return
                 }
                 
-                if self.currentAllowedDirections.contains(.rightEdge) && self.firstLocation.x < edgeWidth {
+                let isInEdgeZone = (self.currentAllowedDirections.contains(.rightEdge) && self.firstLocation.x < edgeWidth) || (self.currentAllowedDirections.contains(.leftEdge) && self.firstLocation.x > size.width - edgeWidth)
+                if self.requiresClearHorizontalIntent {
+                    // MARK: NAGRAM
+                    if !isInEdgeZone {
+                        if !self.currentAllowedDirections.contains(.leftCenter) && translation.x < 0.0 {
+                            self.state = .failed
+                            return
+                        }
+                        if !self.currentAllowedDirections.contains(.rightCenter) && translation.x > 0.0 {
+                            self.state = .failed
+                            return
+                        }
+                    }
+                    let intent = Self.horizontalIntentState(absTranslationX: absTranslationX, absTranslationY: absTranslationY, sharesSwipeWithRowActions: !isInEdgeZone && self.sharesCenterSwipesWithRowActions)
+                    if intent == .began {
+                        self.validatedGesture = true
+                        fireBegan = true
+                    } else if intent == .failed {
+                        self.state = .failed
+                    }
+                } else if self.currentAllowedDirections.contains(.rightEdge) && self.firstLocation.x < edgeWidth {
                     self.validatedGesture = true
                 } else if self.currentAllowedDirections.contains(.leftEdge) && self.firstLocation.x > size.width - edgeWidth {
                     self.validatedGesture = true
@@ -196,7 +265,7 @@ public class InteractiveTransitionGestureRecognizer: UIPanGestureRecognizer {
                         }
                     } else if absTranslationY > 2.0 && absTranslationY > absTranslationX * 2.0 {
                         self.state = .failed
-                    } else if absTranslationX > 2.0 && absTranslationY * 2.0 < absTranslationX {
+                    } else if absTranslationX > self.minimumCenterMovement && absTranslationY * 2.0 < absTranslationX {
                         self.validatedGesture = true
                         fireBegan = true
                     }

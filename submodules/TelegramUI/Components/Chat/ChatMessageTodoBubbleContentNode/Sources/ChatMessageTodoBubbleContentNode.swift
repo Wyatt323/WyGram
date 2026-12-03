@@ -777,7 +777,7 @@ private final class ChatMessageTodoItemNode: ASDisplayNode {
                 message: message
             )
             
-            let (titleLayout, titleApply) = makeTitleLayout(TextNodeLayoutArguments(attributedString: optionAttributedText, backgroundColor: nil, maximumNumberOfLines: 0, truncationType: .end, constrainedSize: CGSize(width: max(1.0, constrainedWidth - leftInset - rightInset), height: CGFloat.greatestFiniteMagnitude), alignment: .left, cutout: nil, insets: UIEdgeInsets(top: 1.0, left: 0.0, bottom: 1.0, right: 0.0)))
+            let (titleLayout, titleApply) = makeTitleLayout(TextNodeLayoutArguments(attributedString: nagramRevealingSpoilers(optionAttributedText), backgroundColor: nil, maximumNumberOfLines: 0, truncationType: .end, constrainedSize: CGSize(width: max(1.0, constrainedWidth - leftInset - rightInset), height: CGFloat.greatestFiniteMagnitude), alignment: .left, cutout: nil, insets: UIEdgeInsets(top: 1.0, left: 0.0, bottom: 1.0, right: 0.0))) // MARK: NAGRAM
             
             let nameLayoutAndApply: (TextNodeLayout, () -> TextNode)?
             if let completion, let peer = message.peers[completion.completedBy], todo.flags.contains(.othersCanComplete) {
@@ -1093,10 +1093,10 @@ public class ChatMessageTodoBubbleContentNode: ChatMessageBubbleContentNode {
             }
         }
         
-        return { item, layoutConstants, _, _, _, _ in
+        return { [weak self] item, layoutConstants, _, _, _, _ in
             let contentProperties = ChatMessageBubbleContentProperties(hidesSimpleAuthorHeader: false, headerSpacing: 0.0, hidesBackground: .never, forceFullCorners: false, forceAlignment: .none)
             
-            return (contentProperties, nil, CGFloat.greatestFiniteMagnitude, { constrainedSize, position in
+            return (contentProperties, nil, CGFloat.greatestFiniteMagnitude, { [weak self] constrainedSize, position in
                 let message = item.message
                 
                 let incoming = item.message.effectivelyIncoming(item.context.account.peerId)
@@ -1146,7 +1146,7 @@ public class ChatMessageTodoBubbleContentNode: ChatMessageBubbleContentNode {
                     switch position {
                     case .linear(_, .None), .linear(_, .Neighbour(true, _, _)):
                         if incoming {
-                            statusType = .BubbleIncoming
+                            statusType = item.bubbleStyle.hidesIncomingStatus ? nil : .BubbleIncoming
                         } else {
                             if message.flags.contains(.Failed) {
                                 statusType = .BubbleOutgoing(.Failed)
@@ -1241,7 +1241,7 @@ public class ChatMessageTodoBubbleContentNode: ChatMessageBubbleContentNode {
                 
                 let textInsets = UIEdgeInsets(top: 2.0, left: 0.0, bottom: 5.0, right: 0.0)
                 
-                let (textLayout, textApply) = makeTextLayout(TextNodeLayoutArguments(attributedString: attributedText, backgroundColor: nil, maximumNumberOfLines: 0, truncationType: .end, constrainedSize: textConstrainedSize, alignment: .natural, cutout: nil, insets: textInsets))
+                let (textLayout, textApply) = makeTextLayout(TextNodeLayoutArguments(attributedString: nagramRevealingSpoilers(attributedText), backgroundColor: nil, maximumNumberOfLines: 0, truncationType: .end, constrainedSize: textConstrainedSize, alignment: .natural, cutout: nil, insets: textInsets)) // MARK: NAGRAM
                 let typeText: String
                 
                 if let todo, todo.flags.contains(.othersCanComplete) {
@@ -1314,7 +1314,7 @@ public class ChatMessageTodoBubbleContentNode: ChatMessageBubbleContentNode {
                 
                 boundingSize.width = max(boundingSize.width, min(270.0, constrainedSize.width))
                 
-                return (boundingSize.width, { boundingWidth in
+                return (boundingSize.width, { [weak self] boundingWidth in
                     var resultSize = CGSize(width: max(boundingSize.width, boundingWidth), height: boundingSize.height)
                     
                     let titleTypeSpacing: CGFloat = -4.0
@@ -1331,7 +1331,8 @@ public class ChatMessageTodoBubbleContentNode: ChatMessageBubbleContentNode {
                     
                     let statusSpacing: CGFloat = 33.0
                     let optionsButtonSpacing: CGFloat = 12.0
-                    resultSize.height += 44.0
+                    // Without a time under it (without bubbles) the summary line keeps the poll's even margins.
+                    resultSize.height += item.bubbleStyle.hidesIncomingStatus ? 40.0 : 44.0
                     
                     var statusSizeAndApply: (CGSize, (ListViewItemUpdateAnimation) -> Void)?
                     if let statusSuggestedWidthAndContinue = statusSuggestedWidthAndContinue {

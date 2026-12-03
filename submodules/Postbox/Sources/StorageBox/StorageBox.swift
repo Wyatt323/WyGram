@@ -192,6 +192,12 @@ public final class StorageBox {
                 valueBox = SqliteValueBox(basePath: databasePath, queue: queue, isTemporary: false, isReadOnly: false, useCaches: isMainProcess, removeDatabaseOnError: isMainProcess, encryptionParameters: nil, upgradeProgress: { _ in })
             }
             
+            if valueBox == nil, !isMainProcess {
+                // MARK: NAGRAM — extensions should not crash when the shared media storage db is temporarily unavailable; stats can fall back to a transient store.
+                postboxLog("Falling back to in-memory storage value box at \(basePath + "/db")")
+                valueBox = SqliteValueBox(basePath: databasePath, queue: queue, isTemporary: true, isReadOnly: false, useCaches: false, removeDatabaseOnError: false, encryptionParameters: nil, upgradeProgress: { _ in }, inMemory: true)
+            }
+            
             guard let valueBox = valueBox else {
                 postboxLog("Giving up on opening value box at \(basePath + "/db")")
                 postboxLogSync()
@@ -205,6 +211,12 @@ public final class StorageBox {
             self.peerContentTypeStatsTable = ValueBoxTable(id: 19, keyType: .binary, compactValuesOnCreation: true)
             self.contentTypeStatsTable = ValueBoxTable(id: 20, keyType: .binary, compactValuesOnCreation: true)
             self.metadataTable = ValueBoxTable(id: 21, keyType: .binary, compactValuesOnCreation: true)
+
+            if isMainProcess && [self.hashIdToInfoTable, self.idToReferenceTable, self.peerIdToIdTable, self.peerContentTypeStatsTable, self.contentTypeStatsTable, self.metadataTable].contains(where: { !valueBox.canPrepareWrite(to: $0) }) {
+                // MARK: NAGRAM — StorageBox is a disposable media index; rebuild only this cache when its schema cannot prepare writes.
+                postboxLog("Rebuilding invalid storage value box at \(basePath + "/db")")
+                valueBox.drop()
+            }
             
             self.performUpdatesIfNeeded()
             
@@ -401,16 +413,23 @@ public final class StorageBox {
                             self.internalAddSize(peerId: peerId, contentType: contentType, delta: updatedSize)
                         }
                     }
-                } else if deltaSize != 0 {
-                    self.internalAddSize(contentType: contentType, delta: deltaSize)
-                    
+                } else {
                     let referencingPeers = self.peerIdsReferencing(hashId: hashId)
                     
-                    for peerId in referencingPeers {
-                        self.internalAddSize(peerId: peerId, contentType: previousContentType, delta: deltaSize)
+                    if deltaSize != 0 {
+                        self.internalAddSize(contentType: contentType, delta: deltaSize)
+                        
+                        for peerId in referencingPeers {
+                            self.internalAddSize(peerId: peerId, contentType: contentType, delta: deltaSize)
+                        }
                     }
-                    if !referencingPeers.contains(reference.peerId) {
-                        self.internalAddSize(peerId: reference.peerId, contentType: previousContentType, delta: updatedSize)
+                    
+                    // A peer referencing this item for the first time is credited with the
+                    // whole current size, whether or not the size changed in this call:
+                    // `internalRemove` debits every referencing peer by the item's size, so
+                    // every referencing peer must have been credited exactly once.
+                    if updatedSize != 0 && !referencingPeers.contains(reference.peerId) {
+                        self.internalAddSize(peerId: reference.peerId, contentType: contentType, delta: updatedSize)
                     }
                 }
             } else if updatedSize != 0 {

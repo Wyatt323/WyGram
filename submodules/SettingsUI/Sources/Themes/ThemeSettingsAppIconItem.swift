@@ -34,6 +34,49 @@ private func generateBorderImage(theme: PresentationTheme, bordered: Bool, selec
     })?.stretchableImage(withLeftCapWidth: 15, topCapHeight: 15)
 }
 
+// MARK: NAGRAM
+private func nagramAppIconTitle(_ iconName: String, strings: PresentationStrings) -> String? {
+    let isChinese = strings.baseLanguageCode.hasPrefix("zh")
+    switch iconName {
+        case "Nagram":
+            return isChinese ? "轻盈" : "Default"
+        case "NagramBlock":
+            return isChinese ? "几何" : "Block"
+        case "NagramBlockBlack":
+            return isChinese ? "几何黑" : "Block Black"
+        case "NagramBlockBlue":
+            return isChinese ? "几何蓝" : "Block Blue"
+        case "NagramBlockNiello":
+            return isChinese ? "几何金" : "Block Niello"
+        case "NagramBlockPurple":
+            return isChinese ? "几何紫" : "Block Purple"
+        case "NagramClassic":
+            return isChinese ? "经典" : "Classic"
+        case "NagramColorful":
+            return isChinese ? "多彩" : "Colorful"
+        case "NagramCyan":
+            return isChinese ? "冬青" : "Cyan"
+        case "NagramBlack":
+            return isChinese ? "暗黑" : "Dark"
+        default:
+            return nil
+    }
+}
+
+private func loadThemeSettingsAppIconImage(_ icon: PresentationAppIcon) -> UIImage? {
+    if icon.name.hasPrefix("Nagram") {
+        for suffix in ["@3x", "@2x", "Ipad@2x", "LargeIpad@2x", "Ipad"] {
+            let imageName = "\(icon.name)\(suffix)"
+            if let path = getAppBundle().path(forResource: imageName, ofType: "png"), let image = UIImage(contentsOfFile: path) {
+                return image
+            }
+        }
+        // MARK: NAGRAM — Icon Composer app-icon assets are not safe as regular UIImage previews.
+        return UIImage(named: "BlueIcon", in: getAppBundle(), compatibleWith: nil)
+    }
+    return UIImage(named: icon.imageName, in: getAppBundle(), compatibleWith: nil)
+}
+
 class ThemeSettingsAppIconItem: ListViewItem, ItemListItem {
     var sectionId: ItemListSectionId
     
@@ -58,10 +101,10 @@ class ThemeSettingsAppIconItem: ListViewItem, ItemListItem {
         self.sectionId = sectionId
     }
     
-    func nodeConfiguredForParams(async: @escaping (@escaping () -> Void) -> Void, params: ListViewItemLayoutParams, synchronousLoads: Bool, previousItem: ListViewItem?, nextItem: ListViewItem?, completion: @escaping (ListViewItemNode, @escaping () -> (Signal<Void, NoError>?, (ListViewItemApply) -> Void)) -> Void) {
+    func nodeConfiguredForParams(async: @escaping (@escaping () -> Void) -> Void, params: ListViewItemLayoutParams, synchronousLoads: Bool, neighbors: ListViewItemNeighbors, completion: @escaping (ListViewItemNode, @escaping () -> (Signal<Void, NoError>?, (ListViewItemApply) -> Void)) -> Void) {
         async {
             let node = ThemeSettingsAppIconItemNode()
-            let (layout, apply) = node.asyncLayout()(self, params, itemListNeighbors(item: self, topItem: previousItem as? ItemListItem, bottomItem: nextItem as? ItemListItem))
+            let (layout, apply) = node.asyncLayout()(self, params, itemListNeighbors(item: self, topFacet: neighbors.previous?.base(ItemListNeighborFacet.self), bottomFacet: neighbors.next?.base(ItemListNeighborFacet.self)))
             
             node.contentSize = layout.contentSize
             node.insets = layout.insets
@@ -74,13 +117,13 @@ class ThemeSettingsAppIconItem: ListViewItem, ItemListItem {
         }
     }
     
-    func updateNode(async: @escaping (@escaping () -> Void) -> Void, node: @escaping () -> ListViewItemNode, params: ListViewItemLayoutParams, previousItem: ListViewItem?, nextItem: ListViewItem?, animation: ListViewItemUpdateAnimation, completion: @escaping (ListViewItemNodeLayout, @escaping (ListViewItemApply) -> Void) -> Void) {
+    func updateNode(async: @escaping (@escaping () -> Void) -> Void, node: @escaping () -> ListViewItemNode, params: ListViewItemLayoutParams, neighbors: ListViewItemNeighbors, animation: ListViewItemUpdateAnimation, completion: @escaping (ListViewItemNodeLayout, @escaping (ListViewItemApply) -> Void) -> Void) {
         Queue.mainQueue().async {
             if let nodeValue = node() as? ThemeSettingsAppIconItemNode {
                 let makeLayout = nodeValue.asyncLayout()
                 
                 async {
-                    let (layout, apply) = makeLayout(self, params, itemListNeighbors(item: self, topItem: previousItem as? ItemListItem, bottomItem: nextItem as? ItemListItem))
+                    let (layout, apply) = makeLayout(self, params, itemListNeighbors(item: self, topFacet: neighbors.previous?.base(ItemListNeighborFacet.self), bottomFacet: neighbors.next?.base(ItemListNeighborFacet.self)))
                     Queue.mainQueue().async {
                         completion(layout, { _ in
                             apply()
@@ -149,11 +192,15 @@ private final class ThemeSettingsAppIconNode : ASDisplayNode {
         }
         
         self.activateAreaNode.accessibilityLabel = title.string
+        var accessibilityTraits: UIAccessibilityTraits = [.button]
         if locked {
-            self.activateAreaNode.accessibilityTraits = [.button, .notEnabled]
-        } else {
-            self.activateAreaNode.accessibilityTraits = [.button]
+            accessibilityTraits.insert(.notEnabled)
         }
+        if selected {
+            // The current icon (the accent border and title on screen).
+            accessibilityTraits.insert(.selected)
+        }
+        self.activateAreaNode.accessibilityTraits = accessibilityTraits
         
         self.setNeedsLayout()
     }
@@ -250,13 +297,21 @@ class ThemeSettingsAppIconItemNode: ListViewItemNode, ItemListItemNode {
     }
     
     func asyncLayout() -> (_ item: ThemeSettingsAppIconItem, _ params: ListViewItemLayoutParams, _ neighbors: ItemListNeighbors) -> (ListViewItemNodeLayout, () -> Void) {
-        return { item, params, neighbors in
+        return { [weak self] item, params, neighbors in
             let contentSize: CGSize
             let insets: UIEdgeInsets
             let separatorHeight = UIScreenPixel
             
             let nodeSize = CGSize(width: 74.0, height: 102.0)
-            let height: CGFloat = nodeSize.height * ceil(CGFloat(item.icons.count) / 4.0) + 12.0
+            let sideInset: CGFloat = 8.0
+            let availableWidth = params.width - sideInset * 2.0 - params.leftInset - params.rightInset
+            let columnCount: Int
+            if UIDevice.current.userInterfaceIdiom == .pad && availableWidth >= nodeSize.width * 5.0 + 4.0 * 8.0 {
+                columnCount = 5
+            } else {
+                columnCount = 4
+            }
+            let height: CGFloat = nodeSize.height * ceil(CGFloat(item.icons.count) / CGFloat(columnCount)) + 12.0
             
             contentSize = CGSize(width: params.width, height: height)
             insets = itemListNeighborsGroupedInsets(neighbors, params)
@@ -338,14 +393,13 @@ class ThemeSettingsAppIconItemNode: ListViewItemNode, ItemListItemNode {
                     
                     strongSelf.backgroundNode.frame = CGRect(origin: CGPoint(x: 0.0, y: -min(insets.top, separatorHeight)), size: CGSize(width: params.width, height: contentSize.height + min(insets.top, separatorHeight) + min(insets.bottom, separatorHeight)))
                     strongSelf.highlightNode.frame = CGRect(origin: CGPoint(x: 0.0, y: -min(insets.top, separatorHeight)), size: CGSize(width: params.width, height: contentSize.height + min(insets.top, separatorHeight) + min(insets.bottom, separatorHeight)))
-                    strongSelf.maskNode.frame = strongSelf.backgroundNode.frame.insetBy(dx: params.leftInset, dy: 0.0)
+                    strongSelf.maskNode.frame = strongSelf.backgroundNode.frame.inset(by: UIEdgeInsets(top: 0.0, left: params.leftInset, bottom: 0.0, right: params.rightInset))
                     strongSelf.topStripeNode.frame = CGRect(origin: CGPoint(x: 0.0, y: -min(insets.top, separatorHeight)), size: CGSize(width: layoutSize.width, height: separatorHeight))
                     strongSelf.bottomStripeNode.frame = CGRect(origin: CGPoint(x: bottomStripeInset, y: contentSize.height + bottomStripeOffset), size: CGSize(width: layoutSize.width - bottomStripeInset, height: separatorHeight))
                     
                     strongSelf.containerNode.frame = CGRect(origin: CGPoint(x: params.leftInset, y: 2.0), size: CGSize(width: layoutSize.width - params.leftInset - params.rightInset, height: layoutSize.height))
                     
-                    let sideInset: CGFloat = 8.0
-                    let spacing: CGFloat = floorToScreenPixels((params.width - sideInset * 2.0 - params.leftInset - params.rightInset - nodeSize.width * 4.0) / 3.0)
+                    let spacing: CGFloat = floorToScreenPixels((availableWidth - nodeSize.width * CGFloat(columnCount)) / CGFloat(columnCount - 1))
                     let verticalSpacing: CGFloat = 0.0
                     
                     var x: CGFloat = sideInset
@@ -353,7 +407,7 @@ class ThemeSettingsAppIconItemNode: ListViewItemNode, ItemListItemNode {
                     
                     var i = 0
                     for icon in item.icons {
-                        if i > 0 && i % 4 == 0 {
+                        if i > 0 && i % columnCount == 0 {
                             x = sideInset
                             y += nodeSize.height + verticalSpacing
                         }
@@ -370,92 +424,47 @@ class ThemeSettingsAppIconItemNode: ListViewItemNode, ItemListItemNode {
                         }
                         imageNode.lockNode.image = strongSelf.lockImage
                         
-                        if let image = UIImage(named: icon.imageName, in: getAppBundle(), compatibleWith: nil) {
+                        if let image = loadThemeSettingsAppIconImage(icon) {
                             let selected = icon.name == item.currentIconName
 
                             var name = "Icon"
                             var bordered = true
-                            switch icon.name {
-                                case "SGDefault":
-                                    name = item.strings.Appearance_AppIconDefault
-                                    bordered = false
-                                case "SGBlack":
-                                    name = "Black"
-                                    bordered = false
-                                case "SGLegacy":
-                                    name = "Legacy"
-                                    bordered = false
-                                case "SGInverted":
-                                    name = "Inverted"
-                                case "SGWhite":
-                                    name = "White"
-                                case "SGNight":
-                                    name = "Night"
-                                    bordered = false
-                                case "SGSky":
-                                    name = "Sky"
-                                    bordered = false
-                                case "SGTitanium":
-                                    name = "Titanium"
-                                    bordered = false
-                                case "SGNeon":
-                                    name = "Neon"
-                                    bordered = false
-                                case "SGNeonBlue":
-                                    name = "Neon Blue"
-                                    bordered = false
-                                case "SGGlass":
-                                    name = "Glass"
-                                    bordered = false
-                                case "SGSparkling":
-                                    name = "Sparkling"
-                                    bordered = false
-                                case "SGBeta":
-                                    name = "β Beta"
-                                    bordered = false
-                                case "SGPro":
-                                    name = "Pro"
-                                    bordered = false
-                                case "SGGold":
-                                    name = "Gold"
-                                    bordered = false
-                                case "SGDucky":
-                                    name = "Ducky"
-                                    bordered = false
-                                case "SGDay":
-                                    name = "Day"
-                                    bordered = false
-                                case "BlueIcon":
-                                    name = item.strings.Appearance_AppIconDefault
-                                case "BlackIcon":
-                                    name = item.strings.Appearance_AppIconDefaultX
-                                case "BlueClassicIcon":
-                                    name = item.strings.Appearance_AppIconClassic
-                                case "BlackClassicIcon":
-                                    name = item.strings.Appearance_AppIconClassicX
-                                case "BlueFilledIcon":
-                                    name = item.strings.Appearance_AppIconFilled
-                                    bordered = false
-                                case "BlackFilledIcon":
-                                    name = item.strings.Appearance_AppIconFilledX
-                                    bordered = false
-                                case "WhiteFilled":
-                                    name = "⍺ White"
-                                case "New1":
-                                    name = item.strings.Appearance_AppIconNew1
-                                case "New2":
-                                    name = item.strings.Appearance_AppIconNew2
-                                case "Premium":
-                                    name = item.strings.Appearance_AppIconPremium
-                                case "PremiumBlack":
-                                    name = item.strings.Appearance_AppIconBlack
-                                case "PremiumTurbo":
-                                    name = item.strings.Appearance_AppIconTurbo
-                                default:
-                                    name = icon.name
+                            if let nagramTitle = nagramAppIconTitle(icon.name, strings: item.strings) {
+                                name = nagramTitle
+                            } else {
+                                switch icon.name {
+                                    case "BlueIcon":
+                                        name = item.strings.Appearance_AppIconDefault
+                                    case "BlackIcon":
+                                        name = item.strings.Appearance_AppIconDefaultX
+                                    case "BlueClassicIcon":
+                                        name = item.strings.Appearance_AppIconClassic
+                                    case "BlackClassicIcon":
+                                        name = item.strings.Appearance_AppIconClassicX
+                                    case "BlueFilledIcon":
+                                        name = item.strings.Appearance_AppIconFilled
+                                        bordered = false
+                                    case "BlackFilledIcon":
+                                        name = item.strings.Appearance_AppIconFilledX
+                                        bordered = false
+                                    case "WhiteFilled":
+                                        name = "⍺ White"
+                                    case "New1":
+                                        name = item.strings.Appearance_AppIconNew1
+                                    case "New2":
+                                        name = item.strings.Appearance_AppIconNew2
+                                    case "Premium":
+                                        name = item.strings.Appearance_AppIconPremium
+                                    case "PremiumBlack":
+                                        name = item.strings.Appearance_AppIconBlack
+                                    case "PremiumTurbo":
+                                        name = item.strings.Appearance_AppIconTurbo
+                                    default:
+                                        name = icon.name
+                                }
                             }
                         
-                            imageNode.setup(theme: item.theme, icon: image, title: NSAttributedString(string: name, font: selected ? selectedTextFont : textFont, textColor: selected  ? item.theme.list.itemAccentColor : item.theme.list.itemPrimaryTextColor, paragraphAlignment: .center), locked: !item.isPremium && icon.isSGPro, color: item.theme.list.itemPrimaryTextColor, bordered: bordered, selected: selected, action: {
+                            imageNode.setup(theme: item.theme, icon: image, title: NSAttributedString(string: name, font: selected ? selectedTextFont : textFont, textColor: selected  ? item.theme.list.itemAccentColor : item.theme.list.itemPrimaryTextColor, paragraphAlignment: .center), locked: !item.isPremium && icon.isPremium, color: item.theme.list.itemPrimaryTextColor, bordered: bordered, selected: selected, action: {
                                 item.updated(icon)
                             })
                         }
@@ -477,4 +486,3 @@ class ThemeSettingsAppIconItemNode: ListViewItemNode, ItemListItemNode {
         self.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.15, removeOnCompletion: false)
     }
 }
-

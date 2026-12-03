@@ -76,8 +76,6 @@ private func loadCountryCodes() -> [Country] {
 
 private var countryCodes: [Country] = loadCountryCodes()
 private var countryCodesByPrefix: [String: (Country, Country.CountryCode)] = [:]
-// MARK: Swiftgram
-private var sgCountryCodesByPrefix: [String: (Country, Country.CountryCode)] = ["999": (Country(id: "XX", name: "Demo", localizedName: nil, countryCodes: [Country.CountryCode(code: "999", prefixes: [], patterns: ["XX X XXXX"])], hidden: false), Country.CountryCode(code: "999", prefixes: [], patterns: ["XX X XXXX"]))]
 
 public func loadServerCountryCodes(accountManager: AccountManager<TelegramAccountManagerTypes>, engine: TelegramEngineUnauthorized, completion: @escaping () -> Void) {
     let _ = (engine.localization.getCountriesList(accountManager: accountManager, langCode: nil)
@@ -237,7 +235,7 @@ public final class AuthorizationSequenceCountrySelectionController: ViewControll
         
         for i in 0..<number.count {
             let prefix = String(number.prefix(number.count - i))
-            if let country = countryCodesByPrefix[prefix] ?? sgCountryCodesByPrefix[prefix] {
+            if let country = countryCodesByPrefix[prefix] {
                 if var currentResults = results {
                     if let result = currentResults.first, result.1.code.count > country.1.code.count {
                         break
@@ -336,7 +334,7 @@ public final class AuthorizationSequenceCountrySelectionController: ViewControll
         self.displayCodes = displayCodes
         self.glass = glass
         
-        super.init(navigationBarPresentationData: NavigationBarPresentationData(theme: NavigationBarTheme(rootControllerTheme: theme, hideBackground: glass, hideSeparator: glass, style: glass ? .glass : .legacy), strings: NavigationBarStrings(presentationStrings: strings)))
+        super.init(navigationBarPresentationData: NavigationBarPresentationData(theme: NavigationBarTheme(rootControllerTheme: theme), strings: NavigationBarStrings(presentationStrings: strings)))
         
         self._hasGlassStyle = glass
         
@@ -407,7 +405,8 @@ public final class AuthorizationSequenceCountrySelectionController: ViewControll
                 )),
                 action: { [weak self] _ in
                     self?.cancelPressed()
-                }
+                },
+                accessibility: ComponentAccessibility(label: self.strings.Common_Close)
             ))
         )
         
@@ -429,7 +428,8 @@ public final class AuthorizationSequenceCountrySelectionController: ViewControll
                     action: { [weak self] _ in
                         self?.controllerNode.isSearching = true
                         self?.requestLayout(transition: .animated(duration: 0.5, curve: .spring))
-                    }
+                    },
+                    accessibility: ComponentAccessibility(label: self.strings.Common_Search)
                 ))
             )
         } else {
@@ -444,6 +444,8 @@ public final class AuthorizationSequenceCountrySelectionController: ViewControll
             closeButtonNode = BarComponentHostNode(component: closeComponent, size: barButtonSize)
             self.closeButtonNode = closeButtonNode
             self.navigationItem.leftBarButtonItem = UIBarButtonItem(customDisplayNode: closeButtonNode)
+            // The bar wraps the node in its own button, which VoiceOver names from the item.
+            self.navigationItem.leftBarButtonItem?.accessibilityLabel = self.strings.Common_Close
         }
          
         if !self.glass {
@@ -455,6 +457,7 @@ public final class AuthorizationSequenceCountrySelectionController: ViewControll
                 searchButtonNode = BarComponentHostNode(component: searchComponent, size: barButtonSize)
                 self.searchButtonNode = searchButtonNode
                 self.navigationItem.rightBarButtonItem = UIBarButtonItem(customDisplayNode: searchButtonNode)
+                self.navigationItem.rightBarButtonItem?.accessibilityLabel = self.strings.Common_Search
             }
         }
     }

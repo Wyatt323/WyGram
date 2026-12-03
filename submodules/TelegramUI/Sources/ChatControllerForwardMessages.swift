@@ -13,9 +13,18 @@ import PremiumUI
 import ReactionSelectionNode
 import TopMessageReactions
 import ChatMessagePaymentAlertController
+// MARK: NAGRAM
+import NagramSettings
+import NagramSettingsSignal
 
 extension ChatControllerImpl {
-    func forwardMessages(forceHideNames: Bool = false, messageIds: [EngineMessage.Id], options: ChatInterfaceForwardOptionsState? = nil, resetCurrent: Bool = false) {
+    // MARK: NAGRAM — Used by both the Forward picker and the message share sheet.
+    func forwardDestinationName(_ peer: EnginePeer, presentationData: PresentationData) -> String {
+        return peer.nagramPeerRemark(accountPeerId: self.context.account.peerId)
+            ?? peer.displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder)
+    }
+
+    func forwardMessages(messageIds: [EngineMessage.Id], options: ChatInterfaceForwardOptionsState? = nil, resetCurrent: Bool = false) {
         let _ = (self.context.engine.data.get(EngineDataMap(
             messageIds.map(TelegramEngine.EngineData.Item.Messages.Message.init)
         ))
@@ -23,12 +32,112 @@ extension ChatControllerImpl {
             let sortedMessages = messages.values.compactMap { $0?._asMessage() }.sorted { lhs, rhs in
                 return lhs.id < rhs.id
             }
-            self?.forwardMessages(forceHideNames: forceHideNames, messages: sortedMessages, options: options, resetCurrent: resetCurrent)
+            self?.forwardMessages(messages: sortedMessages, options: options, resetCurrent: resetCurrent)
+        })
+    }
+    
+    func saveMessagesToSavedMessages(messages: [EngineRawMessage], options: ChatInterfaceForwardOptionsState? = nil) {
+        let messages = messages.sorted { lhs, rhs in
+            return lhs.id < rhs.id
+        }
+        guard !messages.isEmpty else {
+            return
+        }
+        
+        let _ = self.presentVoiceMessageDiscardAlert(action: { [weak self] in
+            guard let strongSelf = self else {
+                return
+            }
+            
+            Queue.mainQueue().after(0.88) {
+                strongSelf.chatDisplayNode.hapticFeedback.success()
+            }
+            
+            var hasNotOwnMessages = false
+            for message in messages {
+                if message.id.peerId == strongSelf.context.account.peerId && message.forwardInfo == nil {
+                } else {
+                    hasNotOwnMessages = true
+                }
+            }
+            let forwardOptionsState = options ?? ChatInterfaceForwardOptionsState(hideNames: !hasNotOwnMessages, hideCaptions: false, unhideNamesOnCaptionChange: false)
+            
+            let reactionItems: Signal<[ReactionItem], NoError>
+            if messages.count > 0 {
+                reactionItems = tagMessageReactions(context: strongSelf.context, subPeerId: nil)
+            } else {
+                reactionItems = .single([])
+            }
+            
+            var correlationIds: [Int64] = []
+            let forwardAttributes: [EngineMessage.Attribute] = [
+                ForwardOptionsMessageAttribute(hideNames: forwardOptionsState.hideNames, hideCaptions: forwardOptionsState.hideCaptions)
+            ]
+            let mappedMessages = messages.map { message -> EnqueueMessage in
+                let correlationId = Int64.random(in: Int64.min ... Int64.max)
+                correlationIds.append(correlationId)
+                return .forward(source: message.id, threadId: nil, grouping: .auto, attributes: forwardAttributes, correlationId: correlationId)
+            }
+            
+            let _ = (reactionItems
+            |> deliverOnMainQueue).startStandalone(next: { [weak strongSelf] reactionItems in
+                guard let strongSelf else {
+                    return
+                }
+                
+                let presentationData = strongSelf.context.sharedContext.currentPresentationData.with { $0 }
+                strongSelf.present(UndoOverlayController(presentationData: presentationData, content: .forward(savedMessages: true, text: messages.count == 1 ? presentationData.strings.Conversation_ForwardTooltip_SavedMessages_One : presentationData.strings.Conversation_ForwardTooltip_SavedMessages_Many), elevatedLayout: false, position: .top, animateInAsReplacement: true, action: { [weak self] value in
+                    if case .info = value, let strongSelf = self {
+                        let _ = (strongSelf.context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: strongSelf.context.account.peerId))
+                        |> deliverOnMainQueue).startStandalone(next: { peer in
+                            guard let strongSelf = self, let peer = peer, let navigationController = strongSelf.effectiveNavigationController else {
+                                return
+                            }
+                            
+                            strongSelf.context.sharedContext.navigateToChatController(NavigateToChatControllerParams(navigationController: navigationController, context: strongSelf.context, chatLocation: .peer(peer), keepStack: .always, purposefulAction: {}, peekData: nil, forceOpenChat: true))
+                        })
+                        return true
+                    }
+                    return false
+                }, additionalView: messages.count > 0 ? chatShareToSavedMessagesAdditionalView(strongSelf, reactionItems: reactionItems, correlationIds: correlationIds) : nil), in: .current)
+            })
+            
+            let _ = (enqueueMessages(account: strongSelf.context.account, peerId: strongSelf.context.account.peerId, messages: mappedMessages)
+            |> deliverOnMainQueue).startStandalone(next: { messageIds in
+                if let strongSelf = self {
+                    let signals: [Signal<Bool, NoError>] = messageIds.compactMap({ id -> Signal<Bool, NoError>? in
+                        guard let id = id else {
+                            return nil
+                        }
+                        return strongSelf.context.account.pendingMessageManager.pendingMessageStatus(id)
+                        |> mapToSignal { status, _ -> Signal<Bool, NoError> in
+                            if status != nil {
+                                return .never()
+                            } else {
+                                return .single(true)
+                            }
+                        }
+                        |> take(1)
+                    })
+                    if strongSelf.shareStatusDisposable == nil {
+                        strongSelf.shareStatusDisposable = MetaDisposable()
+                    }
+                    strongSelf.shareStatusDisposable?.set((combineLatest(signals)
+                    |> deliverOnMainQueue).startStrict())
+                }
+            })
+            strongSelf.updateChatPresentationInterfaceState(animated: false, interactive: true, { $0.updatedInterfaceState({ $0.withoutSelectionState() }).updatedSearch(nil) })
         })
     }
 
-    func forwardMessages(forceHideNames: Bool = false, messages: [EngineRawMessage], options: ChatInterfaceForwardOptionsState? = nil, resetCurrent: Bool) {
-        let _ = self.presentVoiceMessageDiscardAlert(action: {
+    func forwardMessages(messages: [EngineRawMessage], options: ChatInterfaceForwardOptionsState? = nil, resetCurrent: Bool) {
+        // MARK: NAGRAM — 转发默认隐藏发送者：选择页和目标聊天的转发预览都从隐藏状态开始，仍可在预览里改回
+        let options = options ?? (NagramSettings.shared.forwardHideSenderNamesByDefault ? ChatInterfaceForwardOptionsState(hideNames: true, hideCaptions: false, unhideNamesOnCaptionChange: false) : nil)
+        let _ = self.presentVoiceMessageDiscardAlert(action: { [weak self] in
+            guard let self else {
+                return
+            }
+
             var filter: ChatListNodePeersFilter = [.onlyWriteable, .excludeDisabled, .doNotSearchMessages]
             var hasPublicPolls = false
             var hasPublicQuiz = false
@@ -50,9 +159,9 @@ extension ChatControllerImpl {
                 }
             }
             var attemptSelectionImpl: ((EnginePeer, ChatListDisabledPeerReason) -> Void)?
-            let controller = self.context.sharedContext.makePeerSelectionController(PeerSelectionControllerParams(context: self.context, forceHideNames: forceHideNames, updatedPresentationData: self.updatedPresentationData, filter: filter, hasFilters: true, title: forceHideNames ? self.updatedPresentationData.0.strings.Conversation_ForwardOptions_HideSendersNames : nil, attemptSelection: { peer, _, reason in
+            let controller = self.context.sharedContext.makePeerSelectionController(PeerSelectionControllerParams(context: self.context, updatedPresentationData: self.updatedPresentationData, filter: filter, hasFilters: true, attemptSelection: { peer, _, reason in
                 attemptSelectionImpl?(peer, reason)
-            }, multipleSelection: true, forwardedMessageIds: messages.map { $0.id }, selectForumThreads: true))
+            }, multipleSelection: true, forwardedMessageIds: messages.map { $0.id }, forwardOptionsState: options, selectForumThreads: true))
             let context = self.context
             attemptSelectionImpl = { [weak self, weak controller] peer, reason in
                 guard let strongSelf = self, let controller = controller else {
@@ -139,7 +248,11 @@ extension ChatControllerImpl {
                         
                         var result: [EnqueueMessage] = []
                         if messageText.string.count > 0 {
-                            let inputText = convertMarkdownToAttributes(messageText)
+                            var inputText = convertMarkdownToAttributes(messageText)
+                            // MARK: NAGRAM — 转发附言发送时盘古之白
+                            if NagramSettings.shared.enablePanguOnSending {
+                                inputText = NagramPangu.transform(inputText)
+                            }
                             for text in breakChatInputText(trimChatInputText(inputText)) {
                                 if text.length != 0 {
                                     var attributes: [EngineMessage.Attribute] = []
@@ -255,18 +368,19 @@ extension ChatControllerImpl {
                                     text = messages.count == 1 ? presentationData.strings.Conversation_ForwardTooltip_SavedMessages_One : presentationData.strings.Conversation_ForwardTooltip_SavedMessages_Many
                                     savedMessages = true
                                 } else {
+                                    // MARK: NAGRAM
                                     if displayPeers.count == 1, let peer = displayPeers.first {
-                                        var peerName = peer.id == strongSelf.context.account.peerId ? presentationData.strings.DialogList_SavedMessages : peer.displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder)
+                                        var peerName = peer.id == strongSelf.context.account.peerId ? presentationData.strings.DialogList_SavedMessages : strongSelf.forwardDestinationName(peer, presentationData: presentationData)
                                         peerName = peerName.replacingOccurrences(of: "**", with: "")
                                         text = messages.count == 1 ? presentationData.strings.Conversation_ForwardTooltip_Chat_One(peerName).string : presentationData.strings.Conversation_ForwardTooltip_Chat_Many(peerName).string
                                     } else if displayPeers.count == 2, let firstPeer = displayPeers.first, let secondPeer = displayPeers.last {
-                                        var firstPeerName = firstPeer.id == strongSelf.context.account.peerId ? presentationData.strings.DialogList_SavedMessages : firstPeer.displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder)
+                                        var firstPeerName = firstPeer.id == strongSelf.context.account.peerId ? presentationData.strings.DialogList_SavedMessages : strongSelf.forwardDestinationName(firstPeer, presentationData: presentationData)
                                         firstPeerName = firstPeerName.replacingOccurrences(of: "**", with: "")
-                                        var secondPeerName = secondPeer.id == strongSelf.context.account.peerId ? presentationData.strings.DialogList_SavedMessages : secondPeer.displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder)
+                                        var secondPeerName = secondPeer.id == strongSelf.context.account.peerId ? presentationData.strings.DialogList_SavedMessages : strongSelf.forwardDestinationName(secondPeer, presentationData: presentationData)
                                         secondPeerName = secondPeerName.replacingOccurrences(of: "**", with: "")
                                         text = messages.count == 1 ? presentationData.strings.Conversation_ForwardTooltip_TwoChats_One(firstPeerName, secondPeerName).string : presentationData.strings.Conversation_ForwardTooltip_TwoChats_Many(firstPeerName, secondPeerName).string
                                     } else if let peer = displayPeers.first {
-                                        var peerName = peer.displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder)
+                                        var peerName = strongSelf.forwardDestinationName(peer, presentationData: presentationData)
                                         peerName = peerName.replacingOccurrences(of: "**", with: "")
                                         text = messages.count == 1 ? presentationData.strings.Conversation_ForwardTooltip_ManyChats_One(peerName, "\(displayPeers.count - 1)").string : presentationData.strings.Conversation_ForwardTooltip_ManyChats_Many(peerName, "\(displayPeers.count - 1)").string
                                     } else {
@@ -372,9 +486,10 @@ extension ChatControllerImpl {
                         hasNotOwnMessages = true
                     }
                 }
+                let forwardOptionsState = options ?? ChatInterfaceForwardOptionsState(hideNames: !hasNotOwnMessages, hideCaptions: false, unhideNamesOnCaptionChange: false)
                 
                 if case .peer(peerId) = strongSelf.chatLocation, strongSelf.parentController == nil, !isPinnedMessages {
-                    strongSelf.updateChatPresentationInterfaceState(animated: false, interactive: true, { $0.updatedInterfaceState({ $0.withUpdatedForwardMessageIds(messages.map { $0.id }).withUpdatedForwardOptionsState(ChatInterfaceForwardOptionsState(hideNames: !hasNotOwnMessages || (options?.hideNames ?? false), hideCaptions: false, unhideNamesOnCaptionChange: false)).withoutSelectionState() }).updatedSearch(nil) })
+                    strongSelf.updateChatPresentationInterfaceState(animated: false, interactive: true, { $0.updatedInterfaceState({ $0.withUpdatedForwardMessageIds(messages.map { $0.id }).withUpdatedForwardOptionsState(forwardOptionsState).withoutSelectionState() }).updatedSearch(nil) })
                     strongSelf.updateItemNodesSearchTextHighlightStates()
                     strongSelf.searchResultsController = nil
                     strongController.dismiss()
@@ -391,10 +506,13 @@ extension ChatControllerImpl {
                     }
                     
                     var correlationIds: [Int64] = []
+                    let forwardAttributes: [EngineMessage.Attribute] = [
+                        ForwardOptionsMessageAttribute(hideNames: forwardOptionsState.hideNames, hideCaptions: forwardOptionsState.hideCaptions)
+                    ]
                     let mappedMessages = messages.map { message -> EnqueueMessage in
                         let correlationId = Int64.random(in: Int64.min ... Int64.max)
                         correlationIds.append(correlationId)
-                        return .forward(source: message.id, threadId: nil, grouping: .auto, attributes: forceHideNames ? [ForwardOptionsMessageAttribute(hideNames: true, hideCaptions: false)] : [], correlationId: correlationId)
+                        return .forward(source: message.id, threadId: nil, grouping: .auto, attributes: forwardAttributes, correlationId: correlationId)
                     }
                     
                     let _ = (reactionItems
@@ -456,7 +574,7 @@ extension ChatControllerImpl {
                                         isChatPinnedMessages = true
                                     }
                                     if !isChatPinnedMessages {
-                                        maybeChat.updateChatPresentationInterfaceState(animated: false, interactive: true, { $0.updatedInterfaceState({ $0.withUpdatedForwardMessageIds(messages.map { $0.id }).withoutSelectionState() }) })
+                                        maybeChat.updateChatPresentationInterfaceState(animated: false, interactive: true, { $0.updatedInterfaceState({ $0.withUpdatedForwardMessageIds(messages.map { $0.id }).withUpdatedForwardOptionsState(forwardOptionsState).withoutSelectionState() }) })
                                         strongSelf.dismiss()
                                         strongController.dismiss()
                                         return
@@ -467,7 +585,7 @@ extension ChatControllerImpl {
                     }
 
                     let _ = (ChatInterfaceState.update(engine: strongSelf.context.engine, peerId: peerId, threadId: threadId, { currentState in
-                        return currentState.withUpdatedForwardMessageIds(messages.map { $0.id }).withUpdatedForwardOptionsState(ChatInterfaceForwardOptionsState(hideNames: !hasNotOwnMessages || (options?.hideNames ?? false), hideCaptions: false, unhideNamesOnCaptionChange: false))
+                        return currentState.withUpdatedForwardMessageIds(messages.map { $0.id }).withUpdatedForwardOptionsState(forwardOptionsState)
                     })
                     |> deliverOnMainQueue).startStandalone(completed: {
                         if let strongSelf = self {

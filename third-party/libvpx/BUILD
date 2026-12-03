@@ -1,4 +1,6 @@
 
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
 headers = [
     "vp8.h",
     "vp8cx.h",
@@ -80,7 +82,8 @@ genrule(
     cp -R "$$SOURCE_PATH" "$$BUILD_DIR/"
 
     pushd "$$BUILD_DIR/libvpx"
-    patch -p1 < ../0001-Support-arm64-simulator.patch
+    # MARK: NAGRAM — Source may already include this patch; don't reverse it.
+    patch -N -p1 < ../0001-Support-arm64-simulator.patch || true
     popd
 
     mkdir -p "$$BUILD_DIR/Public/libvpx"

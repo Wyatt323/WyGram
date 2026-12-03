@@ -11,6 +11,8 @@
 #import "RMIntroViewController.h"
 #import "RMIntroPageView.h"
 
+#import <QuartzCore/QuartzCore.h>
+
 #include "animations.h"
 #include "objects.h"
 #include "texture_helper.h"
@@ -66,6 +68,51 @@ typedef enum {
 }
 @end
 
+// The page dots, for VoiceOver an adjustable "Page" element: swiping up/down shows the next/previous page, as a
+// sideways swipe on the pages does. Everything is computed when VoiceOver asks.
+@interface RMIntroPageControl : UIPageControl
+
+@property (nonatomic, copy) NSString *pageAccessibilityLabel;
+@property (nonatomic, copy) NSString *(^pageAccessibilityValue)(NSInteger page, NSInteger count);
+@property (nonatomic, copy) void (^showPage)(NSInteger page);
+
+@end
+
+@implementation RMIntroPageControl
+
+- (BOOL)isAccessibilityElement {
+    return true;
+}
+
+- (NSString *)accessibilityLabel {
+    return _pageAccessibilityLabel;
+}
+
+- (NSString *)accessibilityValue {
+    if (_pageAccessibilityValue) {
+        return _pageAccessibilityValue(self.currentPage + 1, self.numberOfPages);
+    }
+    return [super accessibilityValue];
+}
+
+- (UIAccessibilityTraits)accessibilityTraits {
+    return UIAccessibilityTraitAdjustable;
+}
+
+- (void)accessibilityIncrement {
+    if (_showPage && self.currentPage + 1 < self.numberOfPages) {
+        _showPage(self.currentPage + 1);
+    }
+}
+
+- (void)accessibilityDecrement {
+    if (_showPage && self.currentPage > 0) {
+        _showPage(self.currentPage - 1);
+    }
+}
+
+@end
+
 @interface RMIntroView : UIView
 
 @property (nonatomic, copy) void (^onLayout)();
@@ -106,12 +153,23 @@ typedef enum {
     
     UIView *_wrapperView;
     UIView *_startButton;
+    UIView *_fallbackLogoView; // MARK: NAGRAM
     UIImageView *_wygramLogoView;
     
     bool _loadedView;
+    
+    NSInteger _accessibilityPendingPage;
 }
 @end
 
+// MARK: NAGRAM
+static bool RMIntroUseStaticLogoFallback() {
+#if TARGET_OS_SIMULATOR && defined(__aarch64__)
+    return true;
+#else
+    return false;
+#endif
+}
 
 @implementation RMIntroViewController
 
@@ -121,6 +179,7 @@ typedef enum {
     if (self != nil)
     {
         _isEnabled = true;
+        _accessibilityPendingPage = -1;
         
         _backgroundColor = backgroundColor;
         _primaryColor = primaryColor;
@@ -231,7 +290,7 @@ typedef enum {
 }
 
 - (void)animateIn {
-    UIView *logoView = _wygramLogoView.image != nil && _currentPage == 0 ? _wygramLogoView : _glkView;
+    UIView *logoView = _wygramLogoView.image != nil && _currentPage == 0 ? _wygramLogoView : (_glkView != nil ? _glkView : _fallbackLogoView);
     CGPoint logoTargetPosition = logoView.center;
     logoView.center = CGPointMake(self.view.bounds.size.width / 2.0, self.view.bounds.size.height / 2.0);
     
@@ -272,11 +331,85 @@ typedef enum {
     } completion:nil];
 }
 
+- (void)loadStaticLogoFallback
+{
+    if (_fallbackLogoView != nil) {
+        return;
+    }
+    
+    bool isIpad = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
+    
+    CGFloat size = 200;
+    if (isIpad)
+        size *= 1.2;
+    
+    int height = 50;
+    if (isIpad)
+        height += 138 / 2;
+    
+    UIView *logoView = [[UIView alloc] initWithFrame:CGRectMake(self.view.bounds.size.width / 2 - size / 2, height, size, size)];
+    logoView.backgroundColor = [UIColor clearColor];
+    logoView.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
+    logoView.userInteractionEnabled = false;
+    
+    CGRect logoFrame = CGRectMake(floor((size - 148.0) / 2.0), floor((size - 148.0) / 2.0), 148.0, 148.0);
+    
+    UIView *shadowView = [[UIView alloc] initWithFrame:logoFrame];
+    shadowView.backgroundColor = [UIColor clearColor];
+    shadowView.layer.shadowColor = [UIColor blackColor].CGColor;
+    shadowView.layer.shadowOpacity = 0.12;
+    shadowView.layer.shadowRadius = 16.0;
+    shadowView.layer.shadowOffset = CGSizeMake(0.0, 8.0);
+    
+    UIImage *logoImage = nil;
+    for (NSString *fileName in @[@"Nagram@3x", @"Nagram@2x", @"Nagram60x60@2x"]) {
+        NSString *path = [[NSBundle mainBundle] pathForResource:fileName ofType:@"png"];
+        if (path != nil) {
+            logoImage = [UIImage imageWithContentsOfFile:path];
+            if (logoImage != nil) {
+                break;
+            }
+        }
+    }
+    
+    UIView *iconView = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, logoFrame.size.width, logoFrame.size.height)];
+    iconView.layer.cornerRadius = 34.0;
+    iconView.layer.masksToBounds = true;
+    
+    UIImageView *logoImageView = [[UIImageView alloc] initWithImage:logoImage];
+    logoImageView.contentMode = UIViewContentModeScaleAspectFill;
+    logoImageView.frame = iconView.bounds;
+    [iconView addSubview:logoImageView];
+    
+    UIView *shineView = [[UIView alloc] initWithFrame:CGRectMake(-70.0, -28.0, 52.0, 204.0)];
+    shineView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.18];
+    shineView.transform = CGAffineTransformMakeRotation(0.42);
+    [iconView addSubview:shineView];
+    
+    [shadowView addSubview:iconView];
+    [logoView addSubview:shadowView];
+    
+    NSTimeInterval now = CACurrentMediaTime();
+    
+    CAKeyframeAnimation *shine = [CAKeyframeAnimation animationWithKeyPath:@"transform.translation.x"];
+    shine.values = @[@0.0, @0.0, @270.0, @270.0];
+    shine.keyTimes = @[@0.0, @0.24, @0.56, @1.0];
+    shine.duration = 3.2;
+    shine.beginTime = now;
+    shine.repeatCount = HUGE_VALF;
+    shine.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    [shineView.layer addAnimation:shine forKey:@"nagram.shine"];
+    
+    [self.view addSubview:logoView];
+    _fallbackLogoView = logoView;
+}
+
 - (void)loadGL
 {
-#if TARGET_OS_SIMULATOR && defined(__aarch64__)
-    return;
-#endif
+    if (RMIntroUseStaticLogoFallback()) { // MARK: NAGRAM
+        [self loadStaticLogoFallback];
+        return;
+    }
     
     if (/*[[UIApplication sharedApplication] applicationState] != UIApplicationStateBackground*/true && !_isOpenGLLoaded)
     {
@@ -314,6 +447,11 @@ typedef enum {
 
 - (void)freeGL
 {
+    if (_fallbackLogoView != nil) { // MARK: NAGRAM
+        [_fallbackLogoView removeFromSuperview];
+        _fallbackLogoView = nil;
+    }
+    
     if (!_isOpenGLLoaded)
         return;
 
@@ -383,7 +521,15 @@ typedef enum {
     
     [self.view addSubview:_alternativeLanguageButton];
     
-    _pageControl = [[UIPageControl alloc] init];
+    RMIntroPageControl *pageControl = [[RMIntroPageControl alloc] init];
+    pageControl.pageAccessibilityLabel = _pageAccessibilityLabel;
+    pageControl.pageAccessibilityValue = _pageAccessibilityValue;
+    __weak RMIntroViewController *weakSelf = self;
+    pageControl.showPage = ^(NSInteger page) {
+        __strong RMIntroViewController *strongSelf = weakSelf;
+        [strongSelf accessibilityShowPage:page];
+    };
+    _pageControl = pageControl;
     _pageControl.autoresizingMask = UIViewAutoresizingFlexibleBottomMargin;
     _pageControl.userInteractionEnabled = false;
     [_pageControl setNumberOfPages:6];
@@ -414,6 +560,12 @@ typedef enum {
         imageView.alpha = _wygramLogoView.alpha;
         return imageView;
     }
+    if (_fallbackLogoView != nil) { // MARK: NAGRAM
+        UIView *snapshotView = [_fallbackLogoView snapshotViewAfterScreenUpdates:false];
+        snapshotView.frame = _fallbackLogoView.frame;
+        return snapshotView;
+    }
+    
     UIImage *image = _glkView.snapshot;
     UIImageView *imageView = [[UIImageView alloc] initWithFrame:_glkView.frame];
     imageView.image = image;
@@ -574,7 +726,8 @@ typedef enum {
     }
     
     _pageControl.frame = CGRectMake(0, pageControlY, self.view.bounds.size.width, 7);
-    _glkView.frame = CGRectChangedOriginY(_glkView.frame, glViewY - statusBarHeight);
+    UIView *logoView = _glkView != nil ? _glkView : _fallbackLogoView; // MARK: NAGRAM
+    logoView.frame = CGRectChangedOriginY(logoView.frame, glViewY - statusBarHeight);
     
     CGFloat startButtonWidth = MIN(430.0 - 48.0, self.view.bounds.size.width - 48.0f);
     UIView *startButton = self.createStartButton(startButtonWidth);
@@ -757,6 +910,28 @@ NSInteger _current_page_end;
     
     [_pageControl setCurrentPage:_currentPage];
     [self updateWyGramLogoVisibility];
+}
+
+- (void)accessibilityShowPage:(NSInteger)page {
+    page = MAX(0, MIN((NSInteger)_headlines.count - 1, page));
+    if (page == _currentPage) {
+        return;
+    }
+    // The pages' own scroll tracking only settles a page after a drag; a VoiceOver request names the page up front.
+    _currentPage = page;
+    _current_page_end = page;
+    _accessibilityPendingPage = page;
+    [_pageControl setCurrentPage:page];
+    [_pageScrollView setContentOffset:CGPointMake(page * _pageScrollView.frame.size.width, 0.0) animated:true];
+}
+
+- (void)scrollViewDidEndScrollingAnimation:(UIScrollView *)scrollView {
+    if (scrollView == _pageScrollView && _accessibilityPendingPage >= 0) {
+        NSInteger page = _accessibilityPendingPage;
+        _accessibilityPendingPage = -1;
+        NSString *value = _pageAccessibilityValue ? _pageAccessibilityValue(page + 1, _pageControl.numberOfPages) : nil;
+        UIAccessibilityPostNotification(UIAccessibilityPageScrolledNotification, value);
+    }
 }
 
 - (void)alternativeLanguageButtonPressed {

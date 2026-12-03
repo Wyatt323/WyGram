@@ -1,3 +1,6 @@
+load(":framework_exported_symbols.bzl", "framework_exported_symbols")
+load("@rules_cc//cc:objc_library.bzl", "objc_library")
+
 load("@bazel_skylib//rules:common_settings.bzl",
     "bool_flag",
 )
@@ -10,17 +13,12 @@ load("@build_bazel_rules_apple//apple:ios.bzl",
     "ios_framework",
     "ios_ui_test",
     "ios_ui_test_suite",
+    "ios_unit_test",
 )
 
 load(
     "@build_bazel_rules_apple//apple/testing/default_runner:ios_test_runner.bzl",
     "ios_test_runner",
-)
-
-# MARK: Swiftgram
-load("@build_bazel_rules_apple//apple:watchos.bzl",
-    "watchos_application",
-    "watchos_extension",
 )
 
 load("@build_bazel_rules_apple//apple:resources.bzl",
@@ -30,6 +28,8 @@ load("@build_bazel_rules_apple//apple:resources.bzl",
 load("@build_bazel_rules_swift//swift:swift.bzl",
     "swift_library",
 )
+
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 
 load(
     "@rules_xcodeproj//xcodeproj:defs.bzl",
@@ -57,15 +57,12 @@ load(
     "telegram_aps_environment",
     "telegram_team_id",
     "telegram_enable_icloud",
+    "nagram_enable_sensitive_content_analysis", # MARK: NAGRAM
     "telegram_enable_siri",
 )
 
 load("@build_bazel_rules_apple//apple:resources.bzl",
     "swift_intent_library",
-)
-
-load("//build-system/bazel-utils:spm.bzl",
-    "generate_spm",
 )
 
 config_setting(
@@ -77,6 +74,13 @@ config_setting(
 
 bool_flag(
     name = "disableExtensions",
+    build_setting_default = False,
+    visibility = ["//visibility:public"],
+)
+
+# MARK: NAGRAM
+bool_flag(
+    name = "nagramNotificationExtensionsOnly",
     build_setting_default = False,
     visibility = ["//visibility:public"],
 )
@@ -97,6 +101,14 @@ config_setting(
     name = "disableExtensionsSetting",
     flag_values = {
         ":disableExtensions": "True",
+    },
+)
+
+# MARK: NAGRAM
+config_setting(
+    name = "nagramNotificationExtensionsOnlySetting",
+    flag_values = {
+        ":nagramNotificationExtensionsOnly": "True",
     },
 )
 
@@ -164,14 +176,13 @@ genrule(
         "GeneratedPresentationStrings/Sources/PresentationStrings.m",
         "GeneratedPresentationStrings/Resources/PresentationStrings.data",
     ],
-    # MARK: Swiftgram
-    visibility = [
-        "//visibility:public",
-    ],
+    # //Tests/ComposerHarness bundles the .data output. `-[_PresentationStrings
+    # initWithPrimaryComponent:…]` asserts when it cannot load it, so a standalone app that builds
+    # a PresentationData dies at launch without it.
+    visibility = ["//Tests:__subpackages__"],
 )
 
 minimum_os_version = "15.0"
-minimum_watchos_version="7.0" # MARK: Swiftgram
 
 notificationServiceExtensionVersion = "v1"
 
@@ -273,19 +284,30 @@ filegroup(
     name = "AppResources",
     srcs = glob([
         "Telegram-iOS/Resources/**/*",
-    ], exclude = ["Telegram-iOS/Resources/**/.*"]),
+    ], exclude = ["Telegram-iOS/Resources/**/.*"]) + [
+        # MARK: NAGRAM — Fixed speech sample for the user-triggered STT API test.
+        "//Nagram/Transcription:TestAudio",
+        # MARK: NAGRAM — User ID → registration date reference table (mirrors Nnngram's id_date.json).
+        "//Nagram/Settings:RegistrationDateTable",
+        "//Nagram/WGUpdateSigner:Licenses",
+        "//Nagram/WyGramUI:Assets",
+    ],
 )
 
 filegroup(
     name = "AppStringResources",
     srcs = [
         "Telegram-iOS/en.lproj/Localizable.strings",
-        "//Swiftgram/SGStrings:SGLocalizableStrings",
     ] + [
         "{}.lproj/Localizable.strings".format(language) for language in empty_languages
+    ] + [
+        # MARK: NAGRAM — Nagram 本地化字符串打进 app bundle
+        "//Nagram/Strings:NagramLocalizableStrings",
     ],
-    # MARK: Swiftgram
-    visibility = ["//visibility:public",],
+    # //Tests/ComposerHarness bundles these. `defaultPresentationStrings` FORCE-UNWRAPS
+    # `getAppBundle().path(forResource: "Localizable" …)`, so any standalone app that builds a
+    # PresentationData traps at launch without them.
+    visibility = ["//Tests:__subpackages__"],
 )
 
 filegroup(
@@ -310,16 +332,75 @@ filegroup(
 )
 
 filegroup(
+    name = "AppIcons",
+    srcs = glob([
+        "Telegram-iOS/AppIcons.xcassets/**/*",
+    ], exclude = ["Telegram-iOS/AppIcons.xcassets/**/.*"]),
+)
+
+filegroup(
     name = "DefaultAppIcon",
     srcs = glob([
         "Telegram-iOS/DefaultAppIcon.xcassets/**/*",
     ], exclude = ["Telegram-iOS/DefaultAppIcon.xcassets/**/.*"]),
 )
 
-# MARK: Swiftgram alternative icons
-alternate_icon_folders = []
+filegroup(
+    name = "DefaultIcon",
+    srcs = glob([
+        "Telegram-iOS/AppIcons.xcassets/BlueIcon.appiconset/*.png",
+    ]),
+)
 
-composer_icon_folders = []
+alternate_icon_folders = [
+    # MARK: NAGRAM — only ship Nagram alternate app icons.
+    "Nagram",
+]
+
+# MARK: NAGRAM — the IPA post-processor selects the matching icon set from the
+# active Xcode toolchain. The Xcode 26 Composer sources are supplied separately.
+composer_source_icon_folders = [
+    "Nagram",
+    "NagramBlock",
+    "NagramBlockBlack",
+    "NagramBlockBlue",
+    "NagramBlockNiello",
+    "NagramBlockPurple",
+    "NagramClassic",
+    "NagramColorful",
+    "NagramCyan",
+    "NagramBlack",
+]
+composer_build_icon_folders = ["NagramBuild"]
+composer_xcode26_icon_folders = [
+    "Nagram26",
+    "NagramBlock26",
+    "NagramBlockBlack26",
+    "NagramBlockBlue26",
+    "NagramBlockNiello26",
+    "NagramBlockPurple26",
+    "NagramClassic26",
+    "NagramColorful26",
+    "NagramCyan26",
+    "NagramBlack26",
+]
+
+[
+    filegroup(
+        name = "{}_icon".format(name),
+        srcs = glob(
+            ["Telegram-iOS/{}.icon/**/*".format(name)],
+            allow_empty = True,
+        ),
+    ) for name in composer_xcode26_icon_folders
+]
+
+filegroup(
+    name = "NagramIconPreviews",
+    srcs = glob([
+        "Telegram-iOS/Nagram*.png",
+    ]),
+)
 
 [
     filegroup(
@@ -336,8 +417,13 @@ composer_icon_folders = []
         srcs = glob([
             "Telegram-iOS/{}.icon/**/*".format(name),
         ]),
-    ) for name in composer_icon_folders
+    ) for name in composer_source_icon_folders + composer_build_icon_folders # MARK: NAGRAM
 ]
+
+filegroup(
+    name = "WyGramIcon",
+    srcs = glob(["Telegram-iOS/WyGramIcon.xcassets/**/*"]),
+)
 
 filegroup(
     name = "LaunchScreen",
@@ -350,11 +436,12 @@ objc_library(
     name = "Main",
     module_name = "Main",
     srcs = [
-        "Telegram-iOS/main.m"
+        "Telegram-iOS/main.m",
+        "Telegram-iOS/WyGramStartupRecovery.m",
     ],
+    # MARK: NAGRAM — startup checkpoints are shared with the main application delegate.
+    deps = ["//submodules/CrashReporting:CrashReporting"],
 )
-
-SGRESOURCES = ["//Swiftgram/SGSettingsUI:SGUIAssets", "//Swiftgram/SGPayWall:SGPayWallAssets", "//Swiftgram/SGAppBadgeAssets:SGAppBadgeAssets", "//Swiftgram/SGNY:SGNYAssets"]
 
 swift_library(
     name = "Lib",
@@ -362,7 +449,7 @@ swift_library(
     srcs = glob([
         "Telegram-iOS/Application.swift",
     ]),
-    data = SGRESOURCES + [
+    data = [
         ":Icons",
         ":AppResources",
         ":AppIntentVocabularyResources",
@@ -411,6 +498,10 @@ plist_fragment(
             <key>CFBundleURLSchemes</key>
             <array>
                 <string>telegram</string>
+                <!-- MARK: NAGRAM — Nagram-branded alias of telegram://. -->
+                <string>nagram</string>
+                <string>wygram</string>
+                <string>sg</string>
             </array>
         </dict>
         <dict>
@@ -421,18 +512,11 @@ plist_fragment(
             <key>CFBundleURLSchemes</key>
             <array>
                 <string>tg</string>
+                <!-- MARK: NAGRAM — Nagram-branded alias of tg://. -->
+                <string>na</string>
                 <string>tonsite</string>
-            </array>
-        </dict>
-        <dict>
-            <key>CFBundleTypeRole</key>
-            <string>Viewer</string>
-            <key>CFBundleURLName</key>
-            <string>{telegram_bundle_id}.custom</string>
-            <key>CFBundleURLSchemes</key>
-            <array>
-                <string>sg</string>
-                <string>wygram</string>
+                <string>ton</string>
+                <string>tc</string>
             </array>
         </dict>
     </array>
@@ -493,7 +577,7 @@ official_carplay_fragment = """
 <key>com.apple.developer.carplay-messaging</key>
 <true/>
 """
-carplay_fragment = official_carplay_fragment # MARK: Swiftgram if telegram_bundle_id in official_bundle_ids else ""
+carplay_fragment = official_carplay_fragment if telegram_bundle_id in official_bundle_ids else ""
 
 icloud_fragment = "" if not telegram_enable_icloud else """
 <key>com.apple.developer.icloud-services</key>
@@ -521,8 +605,6 @@ associated_domains_fragment = "" if telegram_bundle_id not in official_bundle_id
     <string>applinks:telegram.me</string>
     <string>applinks:t.me</string>
     <string>applinks:*.t.me</string>
-    <string>applinks:swiftgram.app</string>
-    <string>webcredentials:swiftgram.app</string>
     <string>webcredentials:t.me</string>
     <string>webcredentials:telegram.org</string>
 </array>
@@ -550,17 +632,52 @@ app_groups_fragment = """
     telegram_bundle_id=telegram_bundle_id
 )
 
+# MARK: NAGRAM
+notification_service_app_groups_fragment = """
+    <key>com.apple.security.application-groups</key>
+    <array>
+        <string>group.{telegram_bundle_id}</string>
+    </array>
+    <key>application-identifier</key>
+    <string>{telegram_team_id}.{telegram_bundle_id}.NotificationService</string>
+""".format(
+    telegram_team_id=telegram_team_id,
+    telegram_bundle_id=telegram_bundle_id
+)
+
 official_communication_notifications_fragment = """
 <key>com.apple.developer.usernotifications.communication</key>
 <true/>
 """
-communication_notifications_fragment = official_communication_notifications_fragment # if telegram_bundle_id in official_bundle_ids else ""
+
+# MARK: NAGRAM
+nagram_communication_notifications_bundle_ids = [
+    "xyz.nextalone.nagram",
+]
+
+communication_notifications_fragment = official_communication_notifications_fragment if telegram_bundle_id in official_bundle_ids or telegram_bundle_id in nagram_communication_notifications_bundle_ids else ""
 
 official_notification_filtering_fragment = """
 <key>com.apple.developer.usernotifications.filtering</key>
 <true/>
 """
-notification_filtering_fragment = official_notification_filtering_fragment if telegram_bundle_id == "app.swiftgram.ios" else ""
+# MARK: NAGRAM
+# Only add Nagram bundle ids after Apple grants com.apple.developer.usernotifications.filtering.
+nagram_notification_filtering_bundle_ids = [
+    "xyz.nextalone.nagram",
+]
+
+notification_filtering_bundle_ids = ["ph.telegra.Telegraph"] + nagram_notification_filtering_bundle_ids
+notification_filtering_fragment = official_notification_filtering_fragment if telegram_bundle_id in notification_filtering_bundle_ids else ""
+
+# MARK: NAGRAM
+notification_filtering_info_plist_fragment = """
+<key>NagramNotificationFilteringEnabled</key>
+<true/>
+""" if notification_filtering_fragment != "" else """
+<key>NagramNotificationFilteringEnabled</key>
+<false/>
+"""
 
 store_signin_fragment = """
 <key>com.apple.developer.applesignin</key>
@@ -574,7 +691,15 @@ official_background_gpu_fragment = """
 <key>com.apple.developer.background-tasks.continued-processing.gpu</key>
 <true/>
 """
-background_gpu_fragment = official_background_gpu_fragment if telegram_bundle_id == "app.swiftgram.ios" else ""
+background_gpu_fragment = official_background_gpu_fragment if telegram_bundle_id == "ph.telegra.Telegraph" else ""
+
+# MARK: NAGRAM
+sensitive_content_analysis_fragment = """
+<key>com.apple.developer.sensitivecontentanalysis.client</key>
+<array>
+    <string>analysis</string>
+</array>
+""" if nagram_enable_sensitive_content_analysis else ""
 
 plist_fragment(
     name = "TelegramEntitlements",
@@ -589,9 +714,27 @@ plist_fragment(
         unrestricted_voip_fragment,
         carplay_fragment,
         communication_notifications_fragment,
-        notification_filtering_fragment,
+        official_notification_filtering_fragment if telegram_bundle_id == "ph.telegra.Telegraph" else "", # MARK: NAGRAM
         signin_fragment,
         background_gpu_fragment,
+        sensitive_content_analysis_fragment, # MARK: NAGRAM
+    ])
+)
+
+# MARK: NAGRAM
+plist_fragment(
+    name = "NotificationFilteringInfoPlist",
+    extension = "plist",
+    template = notification_filtering_info_plist_fragment,
+)
+
+# MARK: NAGRAM
+plist_fragment(
+    name = "NotificationServiceEntitlements",
+    extension = "entitlements",
+    template = "".join([
+        notification_service_app_groups_fragment,
+        notification_filtering_fragment,
     ])
 )
 
@@ -798,6 +941,31 @@ plist_fragment(
     )
 )
 
+# TelegramCoreFramework exports only what its clients use: TelegramUI (linked into
+# TelegramUIFramework), the app binary and every extension. See framework_exported_symbols.bzl.
+framework_exported_symbols(
+    name = "TelegramCoreFrameworkExportedSymbols",
+    framework_deps = [
+        "//submodules/TelegramCore:TelegramCore",
+    ],
+    provided_by_frameworks = [
+        "//submodules/MtProtoKit:MtProtoKit",
+        "//submodules/SSignalKit/SwiftSignalKit:SwiftSignalKit",
+        "//submodules/Postbox:Postbox",
+    ],
+    clients = [
+        "//submodules/TelegramUI:TelegramUI",
+        ":Main",
+        ":Lib",
+        ":ShareExtensionLib",
+        ":NotificationContentExtensionLib",
+        ":BroadcastUploadExtensionLib",
+        ":WidgetExtensionLib",
+        ":IntentsExtensionLib",
+        "//Telegram/NotificationService:NotificationServiceExtensionLib",
+    ],
+)
+
 ios_framework(
     name = "TelegramCoreFramework",
     bundle_id = "{telegram_bundle_id}.TelegramCore".format(
@@ -821,6 +989,13 @@ ios_framework(
     minimum_os_version = minimum_os_version,
     extension_safe = True,
     ipa_post_processor = strip_framework,
+    # Exports only what TelegramUI, the app binary and the extensions use. TelegramApi, private to
+    # TelegramCore, is therefore never exported (it used to need -unexported_symbol patterns).
+    # Release only: debug keeps every symbol exported (debugger, faster edit-build cycle).
+    exported_symbols_lists = select({
+        ":debug": [],
+        "//conditions:default": [":TelegramCoreFrameworkExportedSymbols"],
+    }),
     deps = [
         "//submodules/TelegramCore:TelegramCore",
     ],
@@ -870,14 +1045,6 @@ genrule(
     cmd_bash =
 """
     echo 'for f in $$1/*.framework; do binary_name=`echo $$(basename $$f) | sed -e "s/\\\\.framework//"`; strip -ST $$f/$$binary_name; done;' > $(location StripFramework.sh)
-    # MARK: Swiftgram
-    echo 'find "$$1" -type f \\( -perm +111 -o -name "*.dylib" \\) | while read -r bin; do \
-        if otool -L "$$bin" | grep -q "/usr/lib/swift/libswift_Concurrency.dylib"; then \
-            echo "Patching concurrency backport in: $$bin"; \
-            chmod +w "$$(dirname $$bin)/"; \
-            install_name_tool -change /usr/lib/swift/libswift_Concurrency.dylib @rpath/libswift_Concurrency.dylib "$$bin"; \
-        fi; \
-    done;' >> $(location StripFramework.sh)
     echo '' >> $(location StripFramework.sh)
 """,
     outs = [
@@ -916,6 +1083,57 @@ sh_binary(
     srcs = [":GenerateAddAlternateIcons"],
 )
 
+# MARK: NAGRAM
+genrule(
+    name = "GenerateNagramFixComposerAlternateIcons",
+    srcs = [
+        "Telegram-iOS/NagramFixComposerAlternateIcons.sh",
+    ],
+    cmd_bash =
+"""
+    cat $(location Telegram-iOS/NagramFixComposerAlternateIcons.sh) >> $(location NagramFixComposerAlternateIcons.sh)
+""",
+    outs = [
+        "NagramFixComposerAlternateIcons.sh",
+    ],
+    executable = True,
+    visibility = [
+        "//visibility:public",
+    ]
+)
+
+sh_binary(
+    name = "NagramFixComposerAlternateIcons",
+    data = [
+        ":Icons",
+        ":Nagram26_icon",
+        ":NagramBlock26_icon",
+        ":NagramBlockBlack26_icon",
+        ":NagramBlockBlue26_icon",
+        ":NagramBlockNiello26_icon",
+        ":NagramBlockPurple26_icon",
+        ":NagramClassic26_icon",
+        ":NagramColorful26_icon",
+        ":NagramCyan26_icon",
+        ":NagramBlack26_icon",
+        ":Nagram_icon",
+        ":NagramBlock_icon",
+        ":NagramBlockBlack_icon",
+        ":NagramBlockBlue_icon",
+        ":NagramBlockNiello_icon",
+        ":NagramBlockPurple_icon",
+        ":NagramClassic_icon",
+        ":NagramColorful_icon",
+        ":NagramCyan_icon",
+        ":NagramBlack_icon",
+        "//submodules/LegacyComponents:LegacyComponentsAssets",
+        "//submodules/PasswordSetupUI:PasswordSetupUIAssets",
+        "//submodules/TelegramUI:TelegramUIAssets",
+        "//submodules/TelegramUI/Components/Calls/CallScreen:Assets",
+    ],
+    srcs = [":GenerateNagramFixComposerAlternateIcons"],
+)
+
 plist_fragment(
     name = "TelegramUIInfoPlist",
     extension = "plist",
@@ -934,8 +1152,34 @@ plist_fragment(
     )
 )
 
+# TelegramUIFramework exports only what the app binary and the extensions that link it use:
+# 194 of its 161,496 public symbols at the time of writing. See framework_exported_symbols.bzl.
+framework_exported_symbols(
+    name = "TelegramUIFrameworkExportedSymbols",
+    framework_deps = [
+        "//submodules/TelegramUI:TelegramUI",
+    ],
+    provided_by_frameworks = [
+        "//submodules/MtProtoKit:MtProtoKit",
+        "//submodules/SSignalKit/SwiftSignalKit:SwiftSignalKit",
+        "//submodules/Postbox:Postbox",
+        "//submodules/TelegramCore:TelegramCore",
+    ],
+    clients = [
+        ":Main",
+        ":Lib",
+        ":ShareExtensionLib",
+        ":NotificationContentExtensionLib",
+        ":BroadcastUploadExtensionLib",
+        "//Telegram/NotificationService:NotificationServiceExtensionLib",
+    ],
+)
+
 ios_framework(
     name = "TelegramUIFramework",
+    additional_linker_inputs = [
+        "//third-party/boringssl:crypto",
+    ],
     bundle_id = "{telegram_bundle_id}.TelegramUI".format(
         telegram_bundle_id = telegram_bundle_id,
     ),
@@ -958,6 +1202,14 @@ ios_framework(
     minimum_os_version = minimum_os_version,
     extension_safe = True,
     ipa_post_processor = strip_framework,
+    # Release only: debug keeps every symbol exported (debugger, faster edit-build cycle).
+    exported_symbols_lists = select({
+        ":debug": [],
+        "//conditions:default": [":TelegramUIFrameworkExportedSymbols"],
+    }),
+    linkopts = [
+        "$(location //third-party/boringssl:crypto)",
+    ],
     deps = [
         "//submodules/TelegramUI:TelegramUI",
     ] + debug_deps,
@@ -1015,7 +1267,6 @@ plist_fragment(
 
 swift_library(
     name = "ShareExtensionLib",
-    visibility = ["//build-system/local-xcode/file-picker-validation:__pkg__"],
     module_name = "ShareExtensionLib",
     srcs = glob([
         "Share/**/*.swift",
@@ -1024,26 +1275,28 @@ swift_library(
         "-warnings-as-errors",
     ],
     deps = [
-        "//Swiftgram/SGAppGroupIdentifier",
+        # MARK: NAGRAM — selected WyGram account storage.
+        "//Nagram/WyGramSupport:WyGramSupport",
         "//submodules/TelegramUI",
+        "//submodules/PasscodeCore",
         "//submodules/TelegramUI/Components/ShareExtensionContext"
     ],
 )
 
 plist_fragment(
-    name = "ShareEntitlements",
+    name = "ShareExtensionEntitlements",
     extension = "entitlements",
     template = """
-    <key>com.apple.security.application-groups</key>
-    <array><string>group.{telegram_bundle_id}</string></array>
-    <key>application-identifier</key>
-    <string>{telegram_team_id}.{telegram_bundle_id}.Share</string>
-    """.format(telegram_bundle_id = telegram_bundle_id, telegram_team_id = telegram_team_id),
+<key>com.apple.security.application-groups</key>
+<array>
+    <string>group.{telegram_bundle_id}</string>
+</array>
+""".format(telegram_bundle_id = telegram_bundle_id),
 )
 
 ios_extension(
     name = "ShareExtension",
-    entitlements = ":ShareEntitlements.entitlements",
+    entitlements = ":ShareExtensionEntitlements.entitlements",
     bundle_id = "{telegram_bundle_id}.Share".format(
         telegram_bundle_id = telegram_bundle_id,
     ),
@@ -1124,8 +1377,10 @@ swift_library(
         "-warnings-as-errors",
     ],
     deps = [
-        "//Swiftgram/SGAppGroupIdentifier",
+        # MARK: NAGRAM — selected WyGram account storage.
+        "//Nagram/WyGramSupport:WyGramSupport",
         "//submodules/TelegramUI:TelegramUI",
+        "//submodules/PasscodeCore",
         ":NotificationContentExtensionLink",
     ],
 )
@@ -1223,36 +1478,18 @@ swift_library(
         ":WidgetAssets",
     ],
     deps = [
-        "//Swiftgram/SGAppGroupIdentifier",
+        # MARK: NAGRAM — selected WyGram account storage.
+        "//Nagram/WyGramSupport:WyGramSupport",
         "//submodules/BuildConfig:BuildConfig",
         "//submodules/WidgetItems:WidgetItems_iOS14",
         "//submodules/WidgetItemsUtils:WidgetItemsUtils",
         "//submodules/AppLockState:AppLockState",
         "//submodules/SSignalKit/SwiftSignalKit:SwiftSignalKit",
-        "//submodules/Postbox:Postbox",
         "//submodules/TelegramCore:TelegramCore",
+        "//submodules/PasscodeCore",
         "//submodules/OpenSSLEncryptionProvider:OpenSSLEncryptionProvider",
         "//Telegram:GeneratedSources",
     ],
-)
-
-genrule(
-    name = "SetMinOsVersionWidgetExtension",
-    cmd_bash =
-"""
-    name=WidgetExtension.appex
-    cat $(location PatchMinOSVersion.source.sh) | sed -e "s/<<<MIN_OS_VERSION>>>/14\\.0/g" | sed -e "s/<<<NAME>>>/$$name/g" > $(location SetMinOsVersionWidgetExtension.sh)
-""",
-    srcs = [
-        "PatchMinOSVersion.source.sh",
-    ],
-    outs = [
-        "SetMinOsVersionWidgetExtension.sh",
-    ],
-    executable = True,
-    visibility = [
-        "//visibility:public",
-    ]
 )
 
 ios_extension(
@@ -1272,7 +1509,11 @@ ios_extension(
         ":AppNameInfoPlist",
     ],
     minimum_os_version = minimum_os_version, # maintain the same minimum OS version across extensions
-    ipa_post_processor = ":SetMinOsVersionWidgetExtension",
+    # Deliberately NOT patched down: this used to stamp MinimumOSVersion=14.0 so a WidgetKit
+    # extension could ship while the app min was 13.0. Now that the app min is >= 14, stamping
+    # a plist minimum *below* the binary's minos makes App Store validation reject the bundle
+    # (error 90208). Same reason the other extensions' patches are commented out.
+    #ipa_post_processor = ":SetMinOsVersionWidgetExtension",
     #provides_main = True,
     provisioning_profile = select({
         ":disableProvisioningProfilesSetting": None,
@@ -1361,16 +1602,49 @@ swift_library(
         ":IntentsAssets"
     ],
     deps = [
-        "//Swiftgram/SGAppGroupIdentifier",
+        # MARK: NAGRAM — selected WyGram account storage.
+        "//Nagram/WyGramSupport:WyGramSupport",
         "//submodules/SSignalKit/SwiftSignalKit:SwiftSignalKit",
         "//submodules/Postbox:Postbox",
-        "//submodules/TelegramApi:TelegramApi",
         "//submodules/TelegramCore:TelegramCore",
         "//submodules/BuildConfig:BuildConfig",
         "//submodules/OpenSSLEncryptionProvider:OpenSSLEncryptionProvider",
         "//submodules/AppLockState:AppLockState",
+        "//submodules/PasscodeCore",
         "//Telegram:GeneratedSources",
         "//submodules/WidgetItems:WidgetItems",
+    ],
+)
+
+swift_library(
+    name = "IntentsExtensionTestsLib",
+    testonly = True,
+    srcs = glob([
+        "SiriIntentsTests/**/*.swift",
+    ]),
+    deps = [
+        ":IntentsExtensionLib",
+        "//submodules/Postbox:Postbox",
+        "//submodules/TelegramCore:TelegramCore",
+        "//submodules/SSignalKit/SwiftSignalKit:SwiftSignalKit",
+    ],
+)
+
+ios_test_runner(
+    name = "IntentsExtensionTestRunner",
+    device_type = "iPhone 17",
+    os_version = "26.5",
+)
+
+ios_unit_test(
+    name = "IntentsExtensionTests",
+    minimum_os_version = minimum_os_version,
+    runner = ":IntentsExtensionTestRunner",
+    deps = [
+        ":IntentsExtensionTestsLib",
+    ],
+    visibility = [
+        "//visibility:public",
     ],
 )
 
@@ -1423,147 +1697,6 @@ ios_extension(
     ],
 )
 
-# MARK: Swiftgram
-# TODO(swiftgram): Localize CFBundleDisplayName
-plist_fragment(
-    name = "SGActionRequestHandlerInfoPlist",
-    extension = "plist",
-    template = 
-    """
-    <key>CFBundleDevelopmentRegion</key>
-    <string>en</string>
-    <key>CFBundleIdentifier</key>
-    <string>{telegram_bundle_id}.SGActionRequestHandler</string>
-    <key>CFBundleName</key>
-    <string>WyGram</string>
-    <key>CFBundleDisplayName</key>
-    <string>Open in WyGram</string>
-    <key>CFBundlePackageType</key>
-    <string>XPC!</string>
-	<key>NSExtension</key>
-	<dict>
-		<key>NSExtensionAttributes</key>
-		<dict>
-			<key>NSExtensionActivationRule</key>
-			<dict>
-				<key>NSExtensionActivationSupportsFileWithMaxCount</key>
-				<integer>0</integer>
-				<key>NSExtensionActivationSupportsImageWithMaxCount</key>
-				<integer>0</integer>
-				<key>NSExtensionActivationSupportsMovieWithMaxCount</key>
-				<integer>0</integer>
-				<key>NSExtensionActivationSupportsText</key>
-				<false/>
-				<key>NSExtensionActivationSupportsWebURLWithMaxCount</key>
-				<integer>1</integer>
-			</dict>
-			<key>NSExtensionJavaScriptPreprocessingFile</key>
-			<string>Action</string>
-			<key>NSExtensionServiceAllowsFinderPreviewItem</key>
-			<true/>
-			<key>NSExtensionServiceAllowsTouchBarItem</key>
-			<true/>
-			<key>NSExtensionServiceFinderPreviewIconName</key>
-			<string>NSActionTemplate</string>
-			<key>NSExtensionServiceTouchBarBezelColorName</key>
-			<string>TouchBarBezel</string>
-			<key>NSExtensionServiceTouchBarIconName</key>
-			<string>NSActionTemplate</string>
-		</dict>
-		<key>NSExtensionPointIdentifier</key>
-		<string>com.apple.services</string>
-		<key>NSExtensionPrincipalClass</key>
-		<string>SGActionRequestHandler</string>
-	</dict>
-    """.format(
-        telegram_bundle_id = telegram_bundle_id,
-    )
-)
-
-# TODO(swiftgram): Proper icon
-filegroup(
-    name = "SGActionRequestHandlerAssets",
-    srcs = glob(["SGActionRequestHandler/Media.xcassets/**"]),
-    visibility = ["//visibility:public"],
-)
-
-filegroup(
-    name = "SGActionRequestHandlerScript",
-    srcs = ["SGActionRequestHandler/Action.js"],
-    visibility = ["//visibility:public"],
-)
-
-swift_library(
-    name = "SGActionRequestHandlerLib",
-    module_name = "SGActionRequestHandlerLib",
-    srcs = glob([
-        "SGActionRequestHandler/**/*.swift",
-    ]),
-    copts = [
-        "-warnings-as-errors",
-    ],
-    data = [
-        ":SGActionRequestHandlerAssets",
-        ":SGActionRequestHandlerScript"
-    ],
-    deps = [
-        "//submodules/UrlEscaping:UrlEscaping"
-    ],
-)
-
-genrule(
-    name = "SetMinOsVersionSGActionRequestHandler",
-    cmd_bash =
-"""
-    name=SGActionRequestHandler.appex
-    cat $(location PatchMinOSVersion.source.sh) | sed -e "s/<<<MIN_OS_VERSION>>>/14\\.0/g" | sed -e "s/<<<NAME>>>/$$name/g" > $(location SetMinOsVersionSGActionRequestHandler.sh)
-""",
-    srcs = [
-        "PatchMinOSVersion.source.sh",
-    ],
-    outs = [
-        "SetMinOsVersionSGActionRequestHandler.sh",
-    ],
-    executable = True,
-    visibility = [
-        "//visibility:public",
-    ]
-)
-
-ios_extension(
-    name = "SGActionRequestHandler",
-    bundle_id = "{telegram_bundle_id}.SGActionRequestHandler".format(
-        telegram_bundle_id = telegram_bundle_id,
-    ),
-    families = [
-        "iphone",
-        "ipad",
-    ],
-    infoplists = [
-        ":SGActionRequestHandlerInfoPlist",
-        ":VersionInfoPlist",
-        ":RequiredDeviceCapabilitiesPlist",
-        ":BuildNumberInfoPlist",
-        # ":AppNameInfoPlist",
-    ],
-    minimum_os_version = minimum_os_version, # maintain the same minimum OS version across extensions
-    ipa_post_processor = ":SetMinOsVersionSGActionRequestHandler",
-    #provides_main = True,
-    provisioning_profile = select({
-        ":disableProvisioningProfilesSetting": None,
-        "//conditions:default": "@build_configuration//provisioning:SGActionRequestHandler.mobileprovision",
-    }),
-    deps = [
-        ":SGActionRequestHandlerLib",
-    ],
-    frameworks = [
-    ],
-    visibility = [
-        "//visibility:public",
-    ]
-)
-#
-
 plist_fragment(
     name = "BroadcastUploadInfoPlist",
     extension = "plist",
@@ -1601,7 +1734,8 @@ swift_library(
         "-warnings-as-errors",
     ],
     deps = [
-        "//Swiftgram/SGAppGroupIdentifier",
+        # MARK: NAGRAM — selected WyGram account storage.
+        "//Nagram/WyGramSupport:WyGramSupport",
         "//submodules/TelegramUI:TelegramUI",
         "//submodules/TelegramVoip:TelegramVoip",
         "//submodules/SSignalKit/SwiftSignalKit:SwiftSignalKit",
@@ -1700,7 +1834,10 @@ ios_extension(
         "iphone",
         "ipad",
     ],
+    # MARK: NAGRAM
+    entitlements = ":NotificationServiceEntitlements.entitlements",
     infoplists = [
+        ":NotificationFilteringInfoPlist",
         ":NotificationServiceInfoPlist",
         ":VersionInfoPlist",
         ":RequiredDeviceCapabilitiesPlist",
@@ -1727,6 +1864,9 @@ plist_fragment(
     extension = "plist",
     template = 
     """
+    <!-- MARK: NAGRAM -->
+    <key>NagramSensitiveContentAnalysisEnabled</key>
+    <{analysis_enabled}/>
     <key>BGTaskSchedulerPermittedIdentifiers</key>
     <array>
         <string>{telegram_bundle_id}.refresh</string>
@@ -1737,6 +1877,7 @@ plist_fragment(
     <true/>
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
+    <!-- MARK: NAGRAM -->
     <key>CFBundleDisplayName</key>
     <string>WyGram</string>
     <key>CFBundleIdentifier</key>
@@ -1799,22 +1940,28 @@ plist_fragment(
     </dict>
     <key>NSCameraUsageDescription</key>
     <string>We need this so that you can take and share photos and videos.</string>
+    <!-- MARK: NAGRAM -->
     <key>NSContactsUsageDescription</key>
-    <string>WyGram stores your contacts heavily encrypted in the Telegram cloud to let you connect with your friends across all your devices.</string>
+    <string>WyGram can sync your contacts so you can find people you know across your devices.</string>
     <key>NSFaceIDUsageDescription</key>
     <string>You can use Face ID to unlock the app.</string>
+    <key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+    <string>When you choose to share your live location, WyGram needs background location access to keep it updated. Apple Watch location sharing also requires this access.</string>
     <key>NSLocationAlwaysUsageDescription</key>
-    <string>When you send your location to your friends, Swiftgram needs access to show them a map. You also need this to send locations from an Apple Watch.</string>
+    <string>When you choose to share your live location, WyGram needs background location access to keep it updated. Apple Watch location sharing also requires this access.</string>
     <key>NSLocationWhenInUseUsageDescription</key>
-    <string>When you send your location to your friends, Swiftgram needs access to show them a map.</string>
+    <string>When you choose to send your location, WyGram needs access to show and share it on a map.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>We need this so that you can record and share voice messages and videos with sound.</string>
     <key>NSMotionUsageDescription</key>
-    <string>When you send your location to your friends, Swiftgram needs access to show them a map.</string>
+    <string>WyGram uses motion access only when needed to improve location sharing.</string>
     <key>NSPhotoLibraryAddUsageDescription</key>
     <string>We need this so that you can share photos and videos from your photo library.</string>
     <key>NSPhotoLibraryUsageDescription</key>
     <string>We need this so that you can share photos and videos from your photo library.</string>
+    <!-- MARK: NAGRAM: with limited photo access PhotoKit otherwise asks to update the selection on the first library access of every launch; the attachment picker's Manage button offers it instead. -->
+    <key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key>
+    <true/>
     <key>NSSiriUsageDescription</key>
     <string>You can use Siri to send messages.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
@@ -1829,6 +1976,24 @@ plist_fragment(
         <string>AremacFS-Regular.otf</string>
         <string>AremacFS-Semibold.otf</string>
     </array>
+    <key>UIApplicationSceneManifest</key>
+    <dict>
+        <key>UIApplicationSupportsMultipleScenes</key>
+        <false/>
+        <key>UISceneConfigurations</key>
+        <dict>
+            <key>UIWindowSceneSessionRoleApplication</key>
+            <array>
+                <!-- MARK: NAGRAM — single-window UIKit scene lifecycle. -->
+                <dict>
+                    <key>UISceneConfigurationName</key>
+                    <string>WyGram</string>
+                    <key>UISceneDelegateClassName</key>
+                    <string>NagramSceneDelegate</string>
+                </dict>
+            </array>
+        </dict>
+    </dict>
     <key>UIBackgroundModes</key>
     <array>
         <string>audio</string>
@@ -1843,23 +2008,6 @@ plist_fragment(
         <integer>1</integer>
         <integer>2</integer>
     </array>
-    <key>UIApplicationSceneManifest</key>
-    <dict>
-        <key>UIApplicationSupportsMultipleScenes</key>
-        <false/>
-        <key>UISceneConfigurations</key>
-        <dict>
-            <key>UIWindowSceneSessionRoleApplication</key>
-            <array>
-                <dict>
-                    <key>UISceneConfigurationName</key>
-                    <string>WyGram</string>
-                    <key>UISceneDelegateClassName</key>
-                    <string>WyGramSceneDelegate</string>
-                </dict>
-            </array>
-        </dict>
-    </dict>
     <key>UIFileSharingEnabled</key>
     <false/>
     <key>UILaunchStoryboardName</key>
@@ -1881,8 +2029,12 @@ plist_fragment(
         <string>UIInterfaceOrientationLandscapeLeft</string>
         <string>UIInterfaceOrientationLandscapeRight</string>
     </array>
+    <!-- MARK: NAGRAM — the app, not the scene root controller, owns the status bar. With controller-based
+         appearance, rotating an iPad several times in a row left the system status bar laid out for the previous
+         orientation (iPadOS 27.3, iPad mini A20 Pro): in landscape its trailing icons stopped at the portrait width,
+         in portrait they were off screen. -->
     <key>UIViewControllerBasedStatusBarAppearance</key>
-    <true/>
+    <false/>
     <key>UIViewEdgeAntialiasing</key>
     <false/>
     <key>UIViewGroupOpacity</key>
@@ -1898,7 +2050,8 @@ plist_fragment(
             <string>Telegram iOS Color Theme File</string>
             <key>UTTypeIconFiles</key>
             <array>
-                <string>BlueIcon@3x.png</string>
+                <!-- MARK: NAGRAM -->
+                <string>WyGramWelcomeLogo.png</string>
             </array>
             <key>UTTypeIdentifier</key>
             <string>org.telegram.Telegram-iOS.theme</string>
@@ -1917,6 +2070,7 @@ plist_fragment(
     <true/>
     """.format(
         telegram_bundle_id = telegram_bundle_id,
+        analysis_enabled = "true" if nagram_enable_sensitive_content_analysis else "false", # MARK: NAGRAM
     )
 )
 
@@ -1933,7 +2087,7 @@ xcode_provisioning_profile(
 )
 
 apple_prebuilt_watchos_application(
-    name = "SwiftgramWatchApp",
+    name = "TelegramWatchApp",
     # Watch bundle id tracks the host config ("<host>.watchkitapp"). The rule passes it
     # to xcodebuild as PRODUCT_BUNDLE_IDENTIFIER (baked + signed); the watch Info.plist
     # derives WKCompanionAppBundleIdentifier from it via $(PRODUCT_BUNDLE_IDENTIFIER:base),
@@ -1946,7 +2100,7 @@ apple_prebuilt_watchos_application(
 )
 
 ios_application(
-    name = "WyGram",
+    name = "Telegram",
     bundle_id = "{telegram_bundle_id}".format(
         telegram_bundle_id = telegram_bundle_id,
     ),
@@ -1964,13 +2118,14 @@ ios_application(
         ":RequiredDeviceCapabilitiesPlist",
         ":UrlTypesInfoPlist",
     ],
-    app_icons = [":DefaultAppIcon"],
-    alternate_icons = [
-        ":{}".format(name) for name in alternate_icon_folders
-    ],
+    # MARK: NAGRAM
+    primary_app_icon = "WyGram",
+    app_icons = [":WyGramIcon"],
+    alternate_icons = [],
     resources = [
-        "//Swiftgram/WGUpdateSigner:Licenses",
         ":LaunchScreen",
+        # Fixed WyGram artwork is included through AppResources.
+        "//Nagram/SensitiveMedia:CoreMLClassifier", # MARK: NAGRAM
         #":DefaultAppIcon",
     ],
     frameworks = [
@@ -1983,12 +2138,14 @@ ios_application(
     strings = [
         ":AppStringResources",
     ],
-    # MARK: Swiftgram
-    settings_bundle = "//Swiftgram/SGSettingsBundle:SGSettingsBundle",
     extensions = select({
         ":disableExtensionsSetting": [],
+        # MARK: NAGRAM
+        ":nagramNotificationExtensionsOnlySetting": [
+            ":NotificationContentExtension",
+            ":NotificationServiceExtension" + notificationServiceExtensionVersion,
+        ],
         "//conditions:default": [
-            # ":SGActionRequestHandler", # UX sucks https://t.me/swiftgramchat/7335
             ":ShareExtension",
             ":NotificationContentExtension",
             ":NotificationServiceExtension" + notificationServiceExtensionVersion,
@@ -2001,7 +2158,7 @@ ios_application(
     # --//Telegram:embedWatchApp is set (Make.py sets it for device configs when
     # --embedWatchApp is passed). Off by default, so simulator/dev builds are unaffected.
     watch_application = select({
-        ":embedWatchAppSetting": ":SwiftgramWatchApp",
+        ":embedWatchAppSetting": ":TelegramWatchApp",
         "//conditions:default": None,
     }),
     deps = [
@@ -2014,11 +2171,10 @@ ios_application(
 xcodeproj(
     name = "Telegram_xcodeproj",
     bazel_path = telegram_bazel_path,
-    bazel_env = {"LANG": "en_US.UTF-8","PATH": "/opt/homebrew/bin:/usr/local/bin:/bin:/usr/bin"}, # MARK: Swiftgram, otherwise Bazel through xcode does not see ccache
-    project_name = "WyGram",
+    project_name = "Telegram",
     tags = ["manual"],
     top_level_targets = [
-        top_level_target(":WyGram", target_environments = ["device", "simulator"]),
+        top_level_target(":Telegram", target_environments = ["device", "simulator"]),
         ":iOSAppUITestSuite",
     ],
     xcode_configurations = {
@@ -2060,55 +2216,12 @@ ios_ui_test_suite(
         ":iPhone-17__26.2",
     ],
     tags = ["manual"],
-    test_host = "//Telegram:WyGram", # MARK: Swiftgram
+    test_host = "//Telegram",
     visibility = ["@rules_xcodeproj//xcodeproj:generated"],
     deps = [":iOSAppUITestSuite.library"],
 )
 
 # Temporary targets used to simplify build tests
-
-ios_application(
-    name = "spm_build_app",
-    bundle_id = "{telegram_bundle_id}".format(
-        telegram_bundle_id = telegram_bundle_id,
-    ),
-    families = ["iphone", "ipad"],
-    minimum_os_version = minimum_os_version,
-    provisioning_profile = select({
-        ":disableProvisioningProfilesSetting": None,
-        "//conditions:default": "@build_configuration//provisioning:Telegram.mobileprovision",
-    }),
-    entitlements = ":TelegramEntitlements.entitlements",
-    infoplists = [
-        ":TelegramInfoPlist",
-        ":BuildNumberInfoPlist",
-        ":VersionInfoPlist",
-        ":RequiredDeviceCapabilitiesPlist",
-        ":UrlTypesInfoPlist",
-    ],
-    deps = [
-        #"//submodules/Display",
-        #"//submodules/TelegramCore",
-        #"//submodules/FFMpegBinding",
-        #"//third-party/webrtc",
-        #"//third-party/webrtc:webrtc_objc",
-        #"//submodules/AsyncDisplayKit",
-        #"//submodules/ObjCRuntimeUtils",
-        #"//submodules/OpusBinding",
-        #"//third-party/boringssl:ssl",
-        #"//third-party/boringssl:crypto",
-        #"//submodules/TelegramVoip",
-        #"//third-party/recaptcha:RecaptchaEnterprise",
-        "//submodules/TelegramUI",
-    ],
-)
-
-generate_spm(
-    name = "spm_build_root",
-    deps = [
-        ":spm_build_app",
-    ]
-)
 
 ios_application(
     name = "webrtc_build_test",
@@ -2157,4 +2270,15 @@ ios_application(
     deps = [
         "//third-party/libvpx:vpx",
     ],
+)
+
+# Actual generated localization resources for unhosted preview integration tests.
+filegroup(
+    name = "InstantPagePreviewTestStrings",
+    testonly = True,
+    srcs = [
+        ":GeneratedPresentationStrings/Resources/PresentationStrings.data",
+        "Telegram-iOS/en.lproj/Localizable.strings",
+    ],
+    visibility = ["//submodules/ChatListUI:__pkg__"],
 )

@@ -1,4 +1,4 @@
-import SGAppGroupIdentifier
+import WyGramSupport
 import Foundation
 import ReplayKit
 import CoreVideo

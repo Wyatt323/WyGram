@@ -1,4 +1,3 @@
-import SGSimpleSettings
 import Foundation
 import TelegramPresentationData
 import AccountContext
@@ -15,6 +14,9 @@ import ChatListUI
 import EmojiStatusComponent
 import TelegramUIPreferences
 import TranslateUI
+import NagramSettingsSignal
+// MARK: NAGRAM
+import NagramSettings
 import TelegramNotices
 
 extension ChatControllerImpl {
@@ -115,6 +117,7 @@ extension ChatControllerImpl {
             var copyProtectionEnabled: Bool = false
             var myCopyProtectionEnabled: Bool = false
             var sendPaidMessageStars: StarsAmount?
+            var gramAddress: String?
             var alwaysShowGiftButton: Bool = false
             var disallowedGifts: TelegramDisallowedGifts?
             var appliedBoosts: Int32?
@@ -129,6 +132,7 @@ extension ChatControllerImpl {
             var keyboardButtonsMessage: Message?
             var pinnedMessageId: EngineMessage.Id?
             var pinnedMessage: ChatPinnedMessage?
+            var pinnedMessageSkeletonId: EngineMessage.Id?
             var peerIsBlocked: Bool = false
             var callsAvailable: Bool = true
             var callsPrivate: Bool = false
@@ -140,10 +144,6 @@ extension ChatControllerImpl {
             var voiceMessagesAvailable: Bool = true
             var requestsState: PeerInvitationImportersState?
             var dismissedInvitationRequests: [Int64]?
-
-            // MARK: Swiftgram
-            var predictedChatLanguage: String?
-            
             var customEmojiAvailable: Bool = false
             var threadData: ChatPresentationInterfaceState.ThreadData?
             var forumTopicData: ChatPresentationInterfaceState.ThreadData?
@@ -174,9 +174,6 @@ extension ChatControllerImpl {
         private var premiumGiftSuggestionDisposable: Disposable?
         private var translationStateDisposable: Disposable?
         
-        // MARK: Swiftgram
-        private var chatLanguagePredictionDisposable: Disposable?
-
         private let isPeerInfoReady = ValuePromise<Bool>(false, ignoreRepeated: true)
         private let isChatLocationInfoReady = ValuePromise<Bool>(false, ignoreRepeated: true)
         private let isCachedDataReady = ValuePromise<Bool>(false, ignoreRepeated: true)
@@ -193,6 +190,8 @@ extension ChatControllerImpl {
             var title: String?
             if let threadInfo = self.state.threadInfo {
                 title = threadInfo.title
+            } else if case let .peer(peerData, _, _, _, _, _, _, _, _) = self.state.chatTitleContent, let remark = peerData.nagramPeerRemark { // MARK: NAGRAM
+                title = remark
             } else if let peerView = self.state.peerView {
                 if let peer = peerViewMainPeer(peerView) {
                     title = EnginePeer(peer).displayTitle(strings: self.presentationData.strings, displayOrder: self.presentationData.nameDisplayOrder)
@@ -536,9 +535,19 @@ extension ChatControllerImpl {
                     }
                 }
                 
+                // MARK: NAGRAM — Observe only the displayed peer, including a channel's direct-message inbox.
+                let titlePeerView = peerView.get()
+                |> mapToSignal { view -> Signal<(PeerView, String?), NoError> in
+                    guard let peer = peerViewMainPeer(view), let peerId = EnginePeer(peer).nagramPeerRemarkId else {
+                        return .single((view, nil))
+                    }
+                    return nagramPeerRemarkSignal(accountPeerId: context.account.peerId.toInt64(), peerId: peerId.toInt64())
+                    |> map { (view, $0) }
+                }
+
                 self.titleDisposable = (combineLatest(
                     queue: Queue.mainQueue(),
-                    peerView.get(),
+                    titlePeerView,
                     onlineMemberCount,
                     displayedCountSignal,
                     subtitleTextSignal,
@@ -547,7 +556,8 @@ extension ChatControllerImpl {
                     messageOptionsTitleInfo,
                     savedMessagesChatsTip
                 )
-                |> deliverOnMainQueue).startStrict(next: { [weak self] peerView, onlineMemberCount, displayedCount, subtitleText, configuration, hasPeerInfo, messageOptionsTitleInfo, savedMessagesChatsTip in
+                |> deliverOnMainQueue).startStrict(next: { [weak self] titlePeerView, onlineMemberCount, displayedCount, subtitleText, configuration, hasPeerInfo, messageOptionsTitleInfo, savedMessagesChatsTip in
+                    let (peerView, peerRemark) = titlePeerView // MARK: NAGRAM
                     guard let strongSelf = self else {
                         return
                     }
@@ -610,10 +620,11 @@ extension ChatControllerImpl {
                                     isSavedMessages: false,
                                     notificationSettings: nil,
                                     peerPresences: [:],
-                                    cachedData: nil
+                                    cachedData: nil,
+                                    nagramPeerRemark: peerRemark // MARK: NAGRAM
                                 ), customTitle: nil, customSubtitle: strings.Chat_Monoforum_Subtitle, onlineMemberCount: (nil, nil), isScheduledMessages: false, isMuted: nil, customMessageCount: nil, hidePeerStatus: false, isEnabled: true)
                             } else {
-                                strongSelf.state.chatTitleContent = .custom(title: [ChatTitleContent.TitleTextItem(id: AnyHashable(0), content: .text(channel.debugDisplayTitle))], subtitle: nil, isEnabled: true)
+                                strongSelf.state.chatTitleContent = .custom(title: [ChatTitleContent.TitleTextItem(id: AnyHashable(0), content: .text(peerRemark ?? channel.debugDisplayTitle))], subtitle: nil, isEnabled: true) // MARK: NAGRAM
                             }
                         } else {
                             var customSubtitle: String?
@@ -621,7 +632,9 @@ extension ChatControllerImpl {
                                 customSubtitle = strings.Chat_SavedMessagesStatusViewAsChats
                             }
                             
-                            strongSelf.state.chatTitleContent = .peer(peerView: ChatTitleContent.PeerData(peerView: peerView), customTitle: nil, customSubtitle: customSubtitle, onlineMemberCount: onlineMemberCount, isScheduledMessages: isScheduledMessages, isMuted: nil, customMessageCount: nil, hidePeerStatus: false, isEnabled: hasPeerInfo)
+                            // A suspicious peer's emoji status is not shown, as their links are not.
+                            let hidePeerStatus = (peerView.cachedData as? CachedUserData)?.isSuspiciousPeer ?? false
+                            strongSelf.state.chatTitleContent = .peer(peerView: ChatTitleContent.PeerData(peerView: peerView, nagramPeerRemark: peerRemark), customTitle: nil, customSubtitle: customSubtitle, onlineMemberCount: onlineMemberCount, isScheduledMessages: isScheduledMessages, isMuted: nil, customMessageCount: nil, hidePeerStatus: hidePeerStatus, isEnabled: hasPeerInfo) // MARK: NAGRAM
                             
                             let imageOverride: AvatarNodeImageOverride?
                             if context.account.peerId == peer.id {
@@ -714,20 +727,27 @@ extension ChatControllerImpl {
                 
                 let globalPrivacySettings = context.engine.data.get(TelegramEngine.EngineData.Item.Configuration.GlobalPrivacy())
                 
-                let canStopIncomingStreamingMessage: Signal<Bool, NoError> = .single(false)
-                /*if let peerId = chatLocation.peerId {
+                // Presence of a draft is not the condition: a draft without can_stop, and one
+                // already stopped with keep_on_stop, must both leave the button hidden.
+                let canStopIncomingStreamingMessage: Signal<Bool, NoError>
+                if let peerId = chatLocation.peerId {
                     let key = PeerAndThreadId(peerId: peerId, threadId: chatLocation.threadId)
                     canStopIncomingStreamingMessage = context.account.postbox.combinedView(keys: [PostboxViewKey.typingDrafts(key)])
                     |> map { views -> Bool in
-                        guard let view = views.views[PostboxViewKey.typingDrafts(key)] as? TypingDraftsView else {
+                        guard let view = views.views[PostboxViewKey.typingDrafts(key)] as? TypingDraftsView, let typingDraft = view.typingDraft else {
                             return false
                         }
-                        return view.typingDraft != nil
+                        for attribute in typingDraft.attributes {
+                            if let attribute = attribute as? TypingDraftMessageAttribute {
+                                return attribute.canStop
+                            }
+                        }
+                        return false
                     }
                     |> distinctUntilChanged
                 } else {
                     canStopIncomingStreamingMessage = .single(false)
-                }*/
+                }
 
                 self.peerDisposable = combineLatest(
                     queue: Queue.mainQueue(),
@@ -865,12 +885,14 @@ extension ChatControllerImpl {
                     var contactStatus: ChatContactStatus?
                     var businessIntro: TelegramBusinessIntro?
                     var sendPaidMessageStars: StarsAmount?
+                    var gramAddress: String?
                     var alwaysShowGiftButton = false
                     var disallowedGifts: TelegramDisallowedGifts?
                     var isManagedBot = false
                     if let peer = peerView.peers[peerView.peerId] {
                         if let cachedData = peerView.cachedData as? CachedUserData {
                             isManagedBot = cachedData.botManagerId != nil
+                            gramAddress = cachedData.gramAddress
                             contactStatus = ChatContactStatus(canAddContact: !peerView.peerIsContact, peerStatusSettings: cachedData.peerStatusSettings, invitedBy: nil, managingBot: managingBot)
                             if case let .known(value) = cachedData.businessIntro {
                                 businessIntro = value
@@ -1088,6 +1110,7 @@ extension ChatControllerImpl {
                     strongSelf.state.hasSearchTags = hasSearchTags
                     strongSelf.state.isPremiumRequiredForMessaging = isPremiumRequiredForMessaging
                     strongSelf.state.sendPaidMessageStars = sendPaidMessageStars
+                    strongSelf.state.gramAddress = gramAddress
                     strongSelf.state.alwaysShowGiftButton = alwaysShowGiftButton
                     strongSelf.state.disallowedGifts = disallowedGifts
                     strongSelf.state.hasSavedChats = hasSavedChats
@@ -1111,7 +1134,7 @@ extension ChatControllerImpl {
                         } else {
                             isRegularChat = true
                         }
-                        if strongSelf.nextChannelToReadDisposable == nil, let peerId = chatLocation.peerId, let customChatNavigationStack, !SGSimpleSettings.shared.disableScrollToNextChannel {
+                        if strongSelf.nextChannelToReadDisposable == nil, let peerId = chatLocation.peerId, let customChatNavigationStack, !NagramSettings.shared.disableScrollToNextChannel { // MARK: NAGRAM
                             if let index = customChatNavigationStack.firstIndex(of: peerId), index != customChatNavigationStack.count - 1 {
                                 let nextPeerId = customChatNavigationStack[index + 1]
                                 strongSelf.nextChannelToReadDisposable = (combineLatest(queue: .mainQueue(),
@@ -1155,12 +1178,16 @@ extension ChatControllerImpl {
                                     }
                                 })
                             }
-                        } else if isRegularChat, strongSelf.nextChannelToReadDisposable == nil, !SGSimpleSettings.shared.disableScrollToNextChannel {
+                        } else if isRegularChat, strongSelf.nextChannelToReadDisposable == nil, !NagramSettings.shared.disableScrollToNextChannel { // MARK: NAGRAM
                             //TODO:loc optimize
                             let accountPeerId = context.account.peerId
                             strongSelf.nextChannelToReadDisposable = (combineLatest(queue: .mainQueue(),
                                 context.engine.peers.getNextUnreadChannel(peerId: channel.id, chatListFilterId: currentChatListFilter, getFilterPredicate: { data in
-                                    return chatListFilterPredicate(filter: data, accountPeerId: accountPeerId)
+                                    if let currentChatListFilter {
+                                        return chatListFilterPredicate(filter: data, accountPeerId: accountPeerId, includeRecentPeerIds: nagramChatListFilterRecentPeerIds(accountPeerId: accountPeerId, filterId: currentChatListFilter))
+                                    } else {
+                                        return chatListFilterPredicate(filter: data, accountPeerId: accountPeerId)
+                                    }
                                 }),
                                 ApplicationSpecificNotice.getNextChatSuggestionTip(accountManager: context.sharedContext.accountManager)
                             )
@@ -1411,20 +1438,27 @@ extension ChatControllerImpl {
                 
                 let globalPrivacySettings = context.engine.data.get(TelegramEngine.EngineData.Item.Configuration.GlobalPrivacy())
                 
-                let canStopIncomingStreamingMessage: Signal<Bool, NoError> = .single(false)
-                /*if let peerId = chatLocation.peerId {
+                // Presence of a draft is not the condition: a draft without can_stop, and one
+                // already stopped with keep_on_stop, must both leave the button hidden.
+                let canStopIncomingStreamingMessage: Signal<Bool, NoError>
+                if let peerId = chatLocation.peerId {
                     let key = PeerAndThreadId(peerId: peerId, threadId: chatLocation.threadId)
                     canStopIncomingStreamingMessage = context.account.postbox.combinedView(keys: [PostboxViewKey.typingDrafts(key)])
                     |> map { views -> Bool in
-                        guard let view = views.views[PostboxViewKey.typingDrafts(key)] as? TypingDraftsView else {
+                        guard let view = views.views[PostboxViewKey.typingDrafts(key)] as? TypingDraftsView, let typingDraft = view.typingDraft else {
                             return false
                         }
-                        return view.typingDraft != nil
+                        for attribute in typingDraft.attributes {
+                            if let attribute = attribute as? TypingDraftMessageAttribute {
+                                return attribute.canStop
+                            }
+                        }
+                        return false
                     }
                     |> distinctUntilChanged
                 } else {
                     canStopIncomingStreamingMessage = .single(false)
-                }*/
+                }
                 
                 self.peerDisposable = (combineLatest(queue: Queue.mainQueue(),
                     peerView,
@@ -1437,9 +1471,10 @@ extension ChatControllerImpl {
                     isPremiumRequiredForMessaging,
                     managingBot,
                     globalPrivacySettings,
-                    canStopIncomingStreamingMessage
+                    canStopIncomingStreamingMessage,
+                    nagramPeerRemarkSignal(engine: context.engine, accountPeerId: context.account.peerId, peerId: savedMessagesPeerId ?? peerId) // MARK: NAGRAM
                 )
-                |> deliverOnMainQueue).startStrict(next: { [weak self] peerView, messageAndTopic, savedMessagesPeer, onlineMemberCount, hasScheduledMessages, hasSearchTags, hasSavedChats, isPremiumRequiredForMessaging, managingBot, globalPrivacySettings, canStopIncomingStreamingMessage in
+                |> deliverOnMainQueue).startStrict(next: { [weak self] peerView, messageAndTopic, savedMessagesPeer, onlineMemberCount, hasScheduledMessages, hasSearchTags, hasSavedChats, isPremiumRequiredForMessaging, managingBot, globalPrivacySettings, canStopIncomingStreamingMessage, peerRemark in
                     guard let strongSelf = self else {
                         return
                     }
@@ -1459,6 +1494,7 @@ extension ChatControllerImpl {
                     var copyProtectionEnabled = false
                     var businessIntro: TelegramBusinessIntro?
                     var sendPaidMessageStars: StarsAmount?
+                    var gramAddress: String?
                     var alwaysShowGiftButton = false
                     var disallowedGifts: TelegramDisallowedGifts?
                     var isManagedBot = false
@@ -1466,6 +1502,7 @@ extension ChatControllerImpl {
                         copyProtectionEnabled = peer.isCopyProtectionEnabled
                         if let cachedData = peerView.cachedData as? CachedUserData {
                             isManagedBot = cachedData.botManagerId != nil
+                            gramAddress = cachedData.gramAddress
                             contactStatus = ChatContactStatus(canAddContact: !peerView.peerIsContact, peerStatusSettings: cachedData.peerStatusSettings, invitedBy: nil, managingBot: managingBot)
                             if case let .known(value) = cachedData.businessIntro {
                                 businessIntro = value
@@ -1532,7 +1569,8 @@ extension ChatControllerImpl {
                             isSavedMessages: true,
                             notificationSettings: nil,
                             peerPresences: peerPresences,
-                            cachedData: nil
+                            cachedData: nil,
+                            nagramPeerRemark: peerRemark // MARK: NAGRAM
                         )
                         
                         var customMessageCount: Int?
@@ -1641,7 +1679,7 @@ extension ChatControllerImpl {
                                 }
                             }
                             
-                            strongSelf.state.chatTitleContent = .peer(peerView: ChatTitleContent.PeerData(peerView: peerView), customTitle: threadInfo.title, customSubtitle: customSubtitle, onlineMemberCount: onlineMemberCount, isScheduledMessages: false, isMuted: peerIsMuted, customMessageCount: messageAndTopic.messageCount == 0 ? nil : messageAndTopic.messageCount, hidePeerStatus: true, isEnabled: true)
+                            strongSelf.state.chatTitleContent = .peer(peerView: ChatTitleContent.PeerData(peerView: peerView, nagramPeerRemark: peerRemark), customTitle: threadInfo.title, customSubtitle: customSubtitle, onlineMemberCount: onlineMemberCount, isScheduledMessages: false, isMuted: peerIsMuted, customMessageCount: messageAndTopic.messageCount == 0 ? nil : messageAndTopic.messageCount, hidePeerStatus: true, isEnabled: true) // MARK: NAGRAM
                             
                             let avatarContent: EmojiStatusComponent.Content
                             if chatLocation.threadId == 1 {
@@ -1796,10 +1834,11 @@ extension ChatControllerImpl {
                         strongSelf.state.boostsToUnrestrict = boostsToUnrestrict
                         strongSelf.state.businessIntro = businessIntro
                         strongSelf.state.sendPaidMessageStars = sendPaidMessageStars
+                        strongSelf.state.gramAddress = gramAddress
                         strongSelf.state.alwaysShowGiftButton = alwaysShowGiftButton
                         strongSelf.state.disallowedGifts = disallowedGifts
                         
-                        if let replyThreadId, let channel = renderedPeer?.peer as? TelegramChannel, channel.isForumOrMonoForum, strongSelf.nextChannelToReadDisposable == nil, !SGSimpleSettings.shared.disableScrollToNextTopic {
+                        if let replyThreadId, let channel = renderedPeer?.peer as? TelegramChannel, channel.isForumOrMonoForum, strongSelf.nextChannelToReadDisposable == nil, !NagramSettings.shared.disableScrollToNextTopic { // MARK: NAGRAM
                             strongSelf.nextChannelToReadDisposable = (combineLatest(queue: .mainQueue(),
                             context.engine.peers.getNextUnreadForumTopic(peerId: channel.id, topicId: Int32(clamping: replyThreadId)),
                                 ApplicationSpecificNotice.getNextChatSuggestionTip(accountManager: context.sharedContext.accountManager)
@@ -1869,6 +1908,8 @@ extension ChatControllerImpl {
                         }
                         
                         self.state.chatTitleContent = .custom(title: [ChatTitleContent.TitleTextItem(id: AnyHashable(0), content: .text(link.title ?? strings.Business_Links_EditLinkTitle))], subtitle: linkUrl, isEnabled: false)
+                    case .welcomeMessages:
+                        self.state.chatTitleContent = .custom(title: [ChatTitleContent.TitleTextItem(id: AnyHashable(0), content: .text(strings.WelcomeMessages_Title))], subtitle: nil, isEnabled: false)
                     }
                 } else {
                     self.state.chatTitleContent = .custom(title: [ChatTitleContent.TitleTextItem(id: AnyHashable(0), content: .text(" "))], subtitle: nil, isEnabled: false)
@@ -2007,8 +2048,19 @@ extension ChatControllerImpl {
                         buttonKeyboardMessage = nil
                     }
                     
-                    strongSelf.state.pinnedMessageId = pinnedMessageId
-                    strongSelf.state.pinnedMessage = pinnedMessage
+                    // A channel at a .peer location takes its pinned panel from the cachedData closure's rule
+                    // (chatPinnedPanelSource), which also covers a stored cached message. Writing it here as well
+                    // could drop a skeleton that closure has just set.
+                    let pinnedStateBelongsToTheCachedDataRule: Bool
+                    if case .peer = chatLocation, chatLocation.peerId?.namespace == Namespaces.Peer.CloudChannel {
+                        pinnedStateBelongsToTheCachedDataRule = true
+                    } else {
+                        pinnedStateBelongsToTheCachedDataRule = false
+                    }
+                    if !pinnedStateBelongsToTheCachedDataRule {
+                        strongSelf.state.pinnedMessageId = pinnedMessageId
+                        strongSelf.state.pinnedMessage = pinnedMessage
+                    }
                     strongSelf.state.keyboardButtonsMessage = buttonKeyboardMessage
                     strongSelf.state.peerIsBlocked = peerIsBlocked
                     strongSelf.state.callsAvailable = callsAvailable
@@ -2193,23 +2245,28 @@ extension ChatControllerImpl {
                     let hasAutoTranslate = context.engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.AutoTranslateEnabled(id: peerId))
                     |> distinctUntilChanged
                     
+                    // MARK: NAGRAM — a channel post's comments follow the channel's auto translate switch.
+                    let nagramAutoTranslateInheritedPeerId = chatLocation.nagramAutoTranslateInheritedPeerId
+                    let hasNagramAutoTranslate = nagramAutoTranslateSignal(accountPeerId: context.account.peerId.toInt64(), peerId: peerId.toInt64(), threadId: chatLocation.threadId, inheritedPeerId: nagramAutoTranslateInheritedPeerId?.toInt64())
+                    
                     self.translationStateDisposable?.dispose()
                     self.translationStateDisposable = (combineLatest(
                         queue: .concurrentDefaultQueue(),
                         isPremium,
                         isHidden,
                         hasAutoTranslate,
+                        hasNagramAutoTranslate,
                         ApplicationSpecificNotice.translationSuggestion(accountManager: context.sharedContext.accountManager)
-                    ) |> mapToSignal { isPremium, isHidden, hasAutoTranslate, counterAndTimestamp -> Signal<ChatPresentationTranslationState?, NoError> in
+                    ) |> mapToSignal { isPremium, isHidden, hasAutoTranslate, hasNagramAutoTranslate, counterAndTimestamp -> Signal<ChatPresentationTranslationState?, NoError> in
                         var maybeSuggestPremium = false
                         if counterAndTimestamp.0 >= 3 {
                             maybeSuggestPremium = true
                         }
-                        if (isPremium || maybeSuggestPremium || hasAutoTranslate || true /* MARK: Swiftgram */) && !isHidden {
-                            return chatTranslationState(context: context, peerId: peerId, threadId: chatLocation.threadId)
+                        if (isPremium || maybeSuggestPremium || hasAutoTranslate || hasNagramAutoTranslate) && !isHidden {
+                            return chatTranslationState(context: context, peerId: peerId, threadId: chatLocation.threadId, nagramAutoTranslateInheritedPeerId: nagramAutoTranslateInheritedPeerId)
                             |> map { translationState -> ChatPresentationTranslationState? in
                                 if let translationState, !translationState.fromLang.isEmpty && (translationState.fromLang != baseLanguageCode || translationState.isEnabled) {
-                                    return ChatPresentationTranslationState(isEnabled: translationState.isEnabled, fromLang: translationState.fromLang, toLang: translationState.toLang ?? baseLanguageCode)
+                                    return ChatPresentationTranslationState(isEnabled: translationState.isEnabled, fromLang: translationState.fromLang, toLang: translationState.toLang ?? baseLanguageCode, isNagramAutoTranslateEnabled: hasNagramAutoTranslate)
                                 } else {
                                     return nil
                                 }
@@ -2230,32 +2287,11 @@ extension ChatControllerImpl {
                         
                         strongSelf.onUpdated?(previousState)
                     })
-
-                    // MARK: Swiftgram
-                    self.chatLanguagePredictionDisposable = (
-                        chatTranslationState(context: context, peerId: peerId, threadId: chatLocation.threadId, forcePredict: true)
-                        |> map { translationState -> ChatPresentationTranslationState? in
-                            if let translationState, !translationState.fromLang.isEmpty {
-                                return ChatPresentationTranslationState(isEnabled: translationState.isEnabled, fromLang: translationState.fromLang, toLang: translationState.toLang ?? baseLanguageCode)
-                            } else {
-                                return nil
-                            }
-                        }
-                        |> distinctUntilChanged
-                        |> deliverOnMainQueue).startStrict(next: { [weak self] translationState in
-                        if let strongSelf = self, let translationState = translationState, strongSelf.state.predictedChatLanguage == nil {
-                            let previousState = strongSelf.state
-                        
-                            strongSelf.state.predictedChatLanguage = translationState.fromLang
-                            
-                            strongSelf.onUpdated?(previousState)
-                        }
-                    })
                 }
                 
                 let premiumGiftOptions: Signal<[CachedPremiumGiftOption], NoError> = .single([])
                 |> then(
-                    context.engine.payments.premiumGiftCodeOptions(peerId: peerId, onlyCached: true)
+                    context.engine.payments.premiumGiftCodeOptions(peerId: nil, onlyCached: true)
                     |> map { options in
                         return options.filter { $0.users == 1 }.map { CachedPremiumGiftOption(months: $0.months, currency: $0.currency, amount: $0.amount, botUrl: "", storeProductId: $0.storeProductId) }
                     }
@@ -2281,27 +2317,41 @@ extension ChatControllerImpl {
                     hasPendingMessages = .single(false)
                 }
                 
-                let topPinnedMessage: Signal<ChatPinnedMessage?, NoError>
+                let topPinnedMessage: Signal<ChatControllerImpl.TopPinnedMessageState, NoError>
                 if let subject = initialSubject {
                     switch subject {
                     case .messageOptions, .pinnedMessages, .scheduledMessages:
-                        topPinnedMessage = .single(nil)
+                        topPinnedMessage = .single(.resolved(nil))
                     default:
-                        topPinnedMessage = ChatControllerImpl.topPinnedScrollMessage(context: context, chatLocation: chatLocation, historyNode: historyNode, scrolledToMessageId: self.scrolledToMessageId.get())
+                        topPinnedMessage = ChatControllerImpl.topPinnedScrollMessageState(context: context, chatLocation: chatLocation, historyNode: historyNode, scrolledToMessageId: self.scrolledToMessageId.get())
                     }
                 } else {
-                    topPinnedMessage = ChatControllerImpl.topPinnedScrollMessage(context: context, chatLocation: chatLocation, historyNode: historyNode, scrolledToMessageId: self.scrolledToMessageId.get())
+                    topPinnedMessage = ChatControllerImpl.topPinnedScrollMessageState(context: context, chatLocation: chatLocation, historyNode: historyNode, scrolledToMessageId: self.scrolledToMessageId.get())
                 }
                 
                 let cachedData: Signal<(CachedPeerData?, [MessageId: Message]), NoError>
                 if let peerId = chatLocation.peerId {
-                    cachedData = context.account.postbox.combinedView(keys: [
-                        .cachedPeerDataWithMessages(peerId: peerId)
-                    ]) |> map { views -> (CachedPeerData?, [MessageId: Message]) in
+                    // A reply thread's panel shows the thread's top message (a comments thread: the channel post), which
+                    // the cached data's own messages do not include, so it is observed beside them. Not for a forum
+                    // topic: a channel's shows its own pinned message, and a bot's (not `isForum` below) would show
+                    // the topic's root message.
+                    var threadTopMessageId: MessageId?
+                    if case let .replyThread(replyThreadMessage) = chatLocation, !replyThreadMessage.isForumPost {
+                        threadTopMessageId = replyThreadMessage.effectiveTopId
+                    }
+                    var keys: [PostboxViewKey] = [.cachedPeerDataWithMessages(peerId: peerId)]
+                    if let threadTopMessageId {
+                        keys.append(.messages(Set([threadTopMessageId])))
+                    }
+                    cachedData = context.account.postbox.combinedView(keys: keys) |> map { views -> (CachedPeerData?, [MessageId: Message]) in
                         guard let view = views.views[.cachedPeerDataWithMessages(peerId: peerId)] as? CachedPeerDataView else {
                             return (nil, [:])
                         }
-                        return (view.cachedPeerData, view.associatedMessages)
+                        var messages = view.associatedMessages
+                        if let threadTopMessageId, let messagesView = views.views[.messages(Set([threadTopMessageId]))] as? MessagesView, let message = messagesView.messages[threadTopMessageId] {
+                            messages[threadTopMessageId] = message
+                        }
+                        return (view.cachedPeerData, messages)
                     }
                 } else {
                     cachedData = .single((nil, [:]))
@@ -2345,6 +2395,7 @@ extension ChatControllerImpl {
                     }
                     
                     var pinnedMessageId: MessageId?
+                    var pinnedMessageSkeletonId: MessageId?
                     var peerIsBlocked: Bool = false
                     var callsAvailable: Bool = false
                     var callsPrivate: Bool = false
@@ -2386,8 +2437,8 @@ extension ChatControllerImpl {
                     switch chatLocation {
                     case let .replyThread(replyThreadMessage):
                         if isForum {
-                            pinnedMessageId = topPinnedMessage?.message.id
-                            pinnedMessage = topPinnedMessage
+                            pinnedMessageId = topPinnedMessage.message?.message.id
+                            pinnedMessage = topPinnedMessage.message
                         } else {
                             if isTopReplyThreadMessageShown {
                                 pinnedMessageId = nil
@@ -2401,8 +2452,36 @@ extension ChatControllerImpl {
                             }
                         }
                     case .peer:
-                        pinnedMessageId = topPinnedMessage?.message.id
-                        pinnedMessage = topPinnedMessage
+                        // A channel's cached pinned id (its constructor's pinned_msg_id, or the full channel's) stands in
+                        // until the pinned list has answered: the stored message if there is one, else a skeleton.
+                        // Only channels have CachedChannelData. (Not `state.renderedPeer`: it can arrive after this
+                        // closure's last run, and renderedPeer is not one of its inputs.)
+                        let cachedPinnedMessageId = (cachedData as? CachedChannelData)?.pinnedMessageId
+                        let listResolution: ChatPinnedListResolution
+                        switch topPinnedMessage {
+                        case .unresolved:
+                            listResolution = .unresolved
+                        case let .resolved(message):
+                            listResolution = .resolved(hasMessage: message != nil)
+                        }
+                        let isCachedMessageStored = cachedPinnedMessageId.flatMap { messages[$0] } != nil
+                        switch chatPinnedPanelSource(list: listResolution, cachedPinnedMessageId: cachedPinnedMessageId, isCachedMessageStored: isCachedMessageStored) {
+                        case .none:
+                            pinnedMessageId = nil
+                            pinnedMessage = nil
+                        case .list:
+                            pinnedMessage = topPinnedMessage.message
+                            pinnedMessageId = pinnedMessage?.message.id
+                        case .storedCachedMessage:
+                            if let cachedPinnedMessageId, let message = messages[cachedPinnedMessageId] {
+                                pinnedMessage = ChatPinnedMessage(message: message, index: 0, totalCount: 1, topMessageId: message.id)
+                            }
+                            pinnedMessageId = cachedPinnedMessageId
+                        case let .skeleton(id):
+                            pinnedMessageId = id
+                            pinnedMessage = nil
+                            pinnedMessageSkeletonId = id
+                        }
                     case .customChatContents:
                         pinnedMessageId = nil
                         pinnedMessage = nil
@@ -2472,11 +2551,12 @@ extension ChatControllerImpl {
                     }
                 
                     var isUpdated = false
-                    if strongSelf.state.pinnedMessageId != pinnedMessageId || strongSelf.state.pinnedMessage != pinnedMessage || strongSelf.state.peerIsBlocked != peerIsBlocked || pinnedMessageUpdated || callsDataUpdated || voiceMessagesAvailableUpdated || strongSelf.state.slowmodeState != slowmodeState || strongSelf.state.activeGroupCallInfo != activeGroupCallInfo || customEmojiAvailable != strongSelf.state.customEmojiAvailable || threadData != strongSelf.state.threadData || forumTopicData != strongSelf.state.forumTopicData || premiumGiftOptions != strongSelf.state.premiumGiftOptions {
+                    if strongSelf.state.pinnedMessageId != pinnedMessageId || strongSelf.state.pinnedMessage != pinnedMessage || strongSelf.state.pinnedMessageSkeletonId != pinnedMessageSkeletonId || strongSelf.state.peerIsBlocked != peerIsBlocked || pinnedMessageUpdated || callsDataUpdated || voiceMessagesAvailableUpdated || strongSelf.state.slowmodeState != slowmodeState || strongSelf.state.activeGroupCallInfo != activeGroupCallInfo || customEmojiAvailable != strongSelf.state.customEmojiAvailable || threadData != strongSelf.state.threadData || forumTopicData != strongSelf.state.forumTopicData || premiumGiftOptions != strongSelf.state.premiumGiftOptions {
                         isUpdated = true
                         
                         strongSelf.state.pinnedMessage = pinnedMessage
                         strongSelf.state.pinnedMessageId = pinnedMessageId
+                        strongSelf.state.pinnedMessageSkeletonId = pinnedMessageSkeletonId
                         strongSelf.state.activeGroupCallInfo = activeGroupCallInfo
                         strongSelf.state.peerIsBlocked = peerIsBlocked
                         strongSelf.state.callsAvailable = callsAvailable
@@ -2513,8 +2593,6 @@ extension ChatControllerImpl {
             self.cachedDataDisposable?.dispose()
             self.premiumGiftSuggestionDisposable?.dispose()
             self.translationStateDisposable?.dispose()
-            // MARK: Swiftgram
-            self.chatLanguagePredictionDisposable?.dispose()
             self.inviteRequestsDisposable?.dispose()
         }
     }

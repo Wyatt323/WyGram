@@ -35,6 +35,8 @@ public struct ChatListNodePeersFilter: OptionSet {
     public static let excludeUsers = ChatListNodePeersFilter(rawValue: 1 << 15)
     public static let excludeBots = ChatListNodePeersFilter(rawValue: 1 << 16)
     public static let includeCommunities = ChatListNodePeersFilter(rawValue: 1 << 17)
+    /// A search of one chat's threads and messages (the chat side list): nothing global, no other chats.
+    public static let onlyLocationResults = ChatListNodePeersFilter(rawValue: 1 << 18)
     
     public static let includeSelf = ChatListNodePeersFilter(rawValue: 1 << 7)
 }
@@ -69,7 +71,6 @@ public final class CommunityPeerSelectionOptions {
 
 public final class PeerSelectionControllerParams {
     public let context: AccountContext
-    public let forceHideNames: Bool
     public let updatedPresentationData: (initial: PresentationData, signal: Signal<PresentationData, NoError>)?
     public let filter: ChatListNodePeersFilter
     public let requestPeerType: [ReplyMarkupButtonRequestPeerType]?
@@ -86,6 +87,7 @@ public final class PeerSelectionControllerParams {
     public let multipleSelection: Bool
     public let multipleSelectionLimit: Int32?
     public let forwardedMessageIds: [EngineMessage.Id]
+    public let forwardOptionsState: ChatInterfaceForwardOptionsState?
     public let hasTypeHeaders: Bool
     public let selectForumThreads: Bool
     public let hasCreation: Bool
@@ -96,7 +98,6 @@ public final class PeerSelectionControllerParams {
     
     public init(
         context: AccountContext,
-        forceHideNames: Bool = false,
         updatedPresentationData: (initial: PresentationData, signal: Signal<PresentationData, NoError>)? = nil,
         filter: ChatListNodePeersFilter = [.onlyWriteable],
         requestPeerType: [ReplyMarkupButtonRequestPeerType]? = nil,
@@ -113,6 +114,7 @@ public final class PeerSelectionControllerParams {
         multipleSelection: Bool = false,
         multipleSelectionLimit: Int32? = nil,
         forwardedMessageIds: [EngineMessage.Id] = [],
+        forwardOptionsState: ChatInterfaceForwardOptionsState? = nil,
         hasTypeHeaders: Bool = false,
         selectForumThreads: Bool = false,
         hasCreation: Bool = false,
@@ -122,7 +124,6 @@ public final class PeerSelectionControllerParams {
         excludedPeerIds: Set<EnginePeer.Id> = []
     ) {
         self.context = context
-        self.forceHideNames = forceHideNames
         self.updatedPresentationData = updatedPresentationData
         self.filter = filter
         self.requestPeerType = requestPeerType
@@ -139,6 +140,7 @@ public final class PeerSelectionControllerParams {
         self.multipleSelection = multipleSelection
         self.multipleSelectionLimit = multipleSelectionLimit
         self.forwardedMessageIds = forwardedMessageIds
+        self.forwardOptionsState = forwardOptionsState
         self.hasTypeHeaders = hasTypeHeaders
         self.selectForumThreads = selectForumThreads
         self.hasCreation = hasCreation

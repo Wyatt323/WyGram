@@ -1,6 +1,6 @@
 import Foundation
 import UserNotifications
-import SGAppGroupIdentifier
+import WyGramSupport
 import TelegramCore
 
 // App-local account databases stay in place. A small, protected notification-key

@@ -1,9 +1,5 @@
 load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library")
 
-sgdeps = [
-    "//Swiftgram/SGSimpleSettings:SGSimpleSettings"
-]
-
 swift_library(
     name = "MediaEditorScreen",
     module_name = "MediaEditorScreen",
@@ -13,7 +9,7 @@ swift_library(
     copts = [
         "-warnings-as-errors",
     ],
-    deps = sgdeps + [
+    deps = [
         "//submodules/AsyncDisplayKit:AsyncDisplayKit",
         "//submodules/Display:Display",
         "//submodules/Postbox:Postbox",
@@ -33,6 +29,9 @@ swift_library(
         "//submodules/LegacyComponents:LegacyComponents",
         "//submodules/LegacyMediaPickerUI",
         "//submodules/TelegramUI/Components/MediaEditor",
+        "//submodules/TelegramUI/Components/AlertComponent",
+        "//submodules/ImageTransparency",
+        "//submodules/TelegramUI/Components/EdgeEffect",
         "//submodules/DrawingUI:DrawingUI",
         "//submodules/Components/LottieAnimationComponent:LottieAnimationComponent",
         "//submodules/Components/BundleIconComponent:BundleIconComponent",
@@ -54,6 +53,7 @@ swift_library(
         "//submodules/TelegramUI/Components/VolumeSliderContextItem",
         "//submodules/TelegramUI/Components/Stories/ForwardInfoPanelComponent",
         "//submodules/TelegramUI/Components/ContextReferenceButtonComponent",
+        "//submodules/TelegramUI/Components/MediaEditorBottomControls",
         "//submodules/TelegramUI/Components/MediaScrubberComponent",
         "//submodules/Components/BlurredBackgroundComponent",
         "//submodules/TelegramUI/Components/DustEffect",

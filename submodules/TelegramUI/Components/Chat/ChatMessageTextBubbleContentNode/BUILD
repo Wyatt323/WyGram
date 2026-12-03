@@ -23,6 +23,7 @@ swift_library(
         "//submodules/TelegramAnimatedStickerNode",
         "//submodules/SSignalKit/SwiftSignalKit",
         "//submodules/AccountContext",
+        "//submodules/WalletContext",
         "//submodules/YuvConversion",
         "//submodules/TelegramUI/Components/AnimationCache",
         "//submodules/TelegramUI/Components/LottieAnimationCache",
@@ -39,6 +40,9 @@ swift_library(
         "//submodules/TelegramUI/Components/InteractiveTextComponent",
         "//submodules/TelegramUI/Components/ShimmeringMask",
         "//submodules/TelegramUI/Components/StreamingTextReveal:StreamingTextReveal",
+        # MARK: NAGRAM — 接收展示时盘古之白
+        "//Nagram/Settings:NagramSettings",
+        "//Nagram/Translate:NagramTranslate",  # MARK: NAGRAM
     ],
     visibility = [
         "//visibility:public",

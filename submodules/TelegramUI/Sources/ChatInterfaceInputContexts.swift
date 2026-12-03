@@ -1,4 +1,3 @@
-import SGSimpleSettings
 import Foundation
 import UIKit
 import TelegramCore
@@ -11,17 +10,14 @@ import SwiftSignalKit
 import TextFormat
 import ChatContextQuery
 import ChatTextInputPanelNode
+// MARK: NAGRAM
+import NagramLinkMetadata
+import NagramSettings
 
 func serviceTasksForChatPresentationIntefaceState(context: AccountContext, chatPresentationInterfaceState: ChatPresentationInterfaceState, updateState: @escaping ((ChatPresentationInterfaceState) -> ChatPresentationInterfaceState) -> Void) -> [AnyHashable: () -> Disposable] {
-    var missingEmoji = Set<Int64>()
-    let inputText = chatPresentationInterfaceState.interfaceState.composeInputState.inputText
-    inputText.enumerateAttribute(ChatTextInputAttributes.customEmoji, in: NSRange(location: 0, length: inputText.length), using: { value, _, _ in
-        if let value = value as? ChatTextInputTextCustomEmojiAttribute {
-            if value.file == nil {
-                missingEmoji.insert(value.fileId)
-            }
-        }
-    })
+    // Read the STRUCTURAL model, not the derived `inputText`: the flat projection drops whole blocks
+    // (table cells, collapsed quotes, media captions), so emoji living in them were never resolved.
+    let missingEmoji = chatPresentationInterfaceState.interfaceState.composeInputState.content.unresolvedCustomEmojiFileIds()
     
     var result: [AnyHashable: () -> Disposable] = [:]
     for id in missingEmoji {
@@ -32,20 +28,16 @@ func serviceTasksForChatPresentationIntefaceState(context: AccountContext, chatP
                     updateState({ state -> ChatPresentationInterfaceState in
                         return state.updatedInterfaceState { interfaceState -> ChatInterfaceState in
                             var inputState = interfaceState.composeInputState
-                            let text = NSMutableAttributedString(attributedString: inputState.inputText)
-                            
-                            inputState.inputText.enumerateAttribute(ChatTextInputAttributes.customEmoji, in: NSRange(location: 0, length: inputText.length), using: { value, range, _ in
-                                if let value = value as? ChatTextInputTextCustomEmojiAttribute {
-                                    if value.fileId == id {
-                                        text.removeAttribute(ChatTextInputAttributes.customEmoji, range: range)
-                                        text.addAttribute(ChatTextInputAttributes.customEmoji, value: ChatTextInputTextCustomEmojiAttribute(interactivelySelectedFromPackId: nil, fileId: file.fileId.id, file: file), range: range)
-                                    }
-                                }
-                            })
-                            
-                            // `inputText` is now a derived view (Piece 5), so rebuild the state from the new
-                            // text, preserving the selection (semantic "replace content, keep selection").
-                            inputState = ChatTextInputState(inputText: text, selectionRange: inputState.selectionRange)
+                            // Fill the file in ON THE MODEL. This used to rebuild the state from a mutated
+                            // `inputText` via `ChatTextInputState(inputText:selectionRange:)`, which re-derives
+                            // the content from a FLATTENED `NSAttributedString` — so every heading, list, quote,
+                            // table and media block in the composer was silently retyped as a body paragraph the
+                            // moment a sticker resolved. That is what made a pasted rich message show its
+                            // headings and then lose them a beat later.
+                            //
+                            // `resolvingCustomEmojiFiles` is attribute-only (no text, no structure change), so
+                            // the existing structural `selection` stays valid and is deliberately left untouched.
+                            inputState.content = inputState.content.resolvingCustomEmojiFiles([id: file])
 
                             return interfaceState.withUpdatedComposeInputState(inputState)
                         }
@@ -63,6 +55,8 @@ func inputContextQueriesForChatPresentationIntefaceState(_ chatPresentationInter
         case .hashTagSearch:
             return []
         case .quickReplyMessageInput:
+            break
+        case .welcomeMessages:
             break
         case .businessLinkSetup:
             return []
@@ -91,6 +85,14 @@ func inputContextQueriesForChatPresentationIntefaceState(_ chatPresentationInter
             result.append(.contextRequest(addressName: query, query: additionalString))
         } else if possibleTypes == [.emojiSearch], !query.isEmpty, let inputLanguage = chatPresentationInterfaceState.interfaceState.inputLanguage {
             result.append(.emojiSearch(query: query, languageCode: inputLanguage, range: possibleQueryRange))
+        }
+    }
+    // MARK: NAGRAM — Query a configured inline bot for recognized links while
+    // keeping the URL itself in the compose field.
+    if NagramSettings.shared.autoInlineBotEnabled, !result.contains(where: { $0.kind == .contextRequest }) {
+        let text = inputState.inputText.string
+        if let rule = NagramLinkMetadata.shared.inlineBot(for: text) {
+            result.append(.contextRequest(addressName: rule.username, query: text))
         }
     }
     return result
@@ -211,7 +213,8 @@ func inputTextPanelStateForChatPresentationInterfaceState(_ chatPresentationInte
                             showPremiumGift = true
                         }
                     }
-                    if isTextEmpty, showPremiumGift, let peer = chatPresentationInterfaceState.renderedPeer?.peer as? TelegramUser, !peer.isDeleted && peer.botInfo == nil && !peer.flags.contains(.isSupport) { //&& chatPresentationInterfaceState.suggestPremiumGift {
+                    // MARK: NAGRAM
+                    if isTextEmpty, showPremiumGift, let peer = chatPresentationInterfaceState.renderedPeer?.peer as? TelegramUser, !peer.isDeleted && peer.botInfo == nil && !peer.flags.contains(.isSupport), !NagramSettings.shared.hidePrivateChatGiftButton { //&& chatPresentationInterfaceState.suggestPremiumGift {
                         accessoryItems.append(.gift)
                     }
                 }
@@ -251,13 +254,25 @@ func inputTextPanelStateForChatPresentationInterfaceState(_ chatPresentationInte
                         break
                     case .quickReplyMessageInput:
                         break
+                    case .welcomeMessages:
+                        break
                     case .businessLinkSetup:
                         stickersEnabled = false
                     }
                 }
                 
                 if isTextEmpty && chatPresentationInterfaceState.hasBots && chatPresentationInterfaceState.hasBotCommands && !hasForward {
-                    accessoryItems.append(.commands)
+                    // MARK: NAGRAM
+                    let peer = chatPresentationInterfaceState.renderedPeer?.peer
+                    let isGroup: Bool
+                    if let channel = peer as? TelegramChannel, case .group = channel.info {
+                        isGroup = !channel.isMonoForum
+                    } else {
+                        isGroup = peer is TelegramGroup
+                    }
+                    if !isGroup || !NagramSettings.shared.hideGroupCommandButton {
+                        accessoryItems.append(.commands)
+                    }
                 }
                 
                 if !canSendTextMessages {
@@ -266,7 +281,7 @@ func inputTextPanelStateForChatPresentationInterfaceState(_ chatPresentationInte
                     }
                 } else {
                     stickersAreEmoji = stickersAreEmoji || hasForward
-                    if stickersEnabled, !SGSimpleSettings.shared.forceEmojiTab {
+                    if stickersEnabled {
                         accessoryItems.append(.input(isEnabled: true, inputMode: stickersAreEmoji ? .emoji : .stickers))
                     } else {
                         accessoryItems.append(.input(isEnabled: true, inputMode: .emoji))

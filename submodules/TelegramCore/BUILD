@@ -1,32 +1,24 @@
 load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library")
-
-sgdeps = [
-    "//Swiftgram/SGAppGroupIdentifier:SGAppGroupIdentifier",
-    "//Swiftgram/SGGTranslate:SGGTranslate",
-    "//Swiftgram/SGSimpleSettings:SGSimpleSettings",
-    "//Swiftgram/SGTranslationLangFix:SGTranslationLangFix",
-    "//Swiftgram/SGWebSettingsScheme:SGWebSettingsScheme",
-    "//Swiftgram/SGGHSettingsScheme:SGGHSettingsScheme",
-    "//Swiftgram/SGConfig:SGConfig",
-    "//Swiftgram/SGLogging:SGLogging",
-]
-
-sgsrc = [
-    "//Swiftgram/SGIQTP:SGIQTP",
-]
+load("@build_bazel_rules_apple//apple:ios.bzl", "ios_unit_test")
+load("@build_bazel_rules_apple//apple/testing/default_runner:ios_test_runner.bzl", "ios_test_runner")
 
 swift_library(
     name = "TelegramCore",
     module_name = "TelegramCore",
-    srcs = sgsrc + glob([
+    srcs = glob([
         "Sources/**/*.swift",
-    ]),
+    ]) + ["//Nagram/WyGramCore:Sources"],
     copts = [
         "-warnings-as-errors",
     ],
-    deps = sgdeps + [
+    deps = [
+        # MARK: NAGRAM — migrated WyGram features.
+        "//Nagram/WyGramSupport:WyGramSupport",
+
         "//submodules/TelegramApi:TelegramApi",
         "//submodules/MtProtoKit:MtProtoKit",
+        "//submodules/MediaPreuploadRegistry:MediaPreuploadRegistry",
+        "//submodules/WebProxyTransport:WebProxyTransport",
         "//submodules/SSignalKit/SwiftSignalKit:SwiftSignalKit",
         "//submodules/Postbox:Postbox",
         "//submodules/CloudData:CloudData",
@@ -40,25 +32,63 @@ swift_library(
         "//submodules/Emoji",
         "//submodules/TelegramCore/FlatBuffers",
         "//submodules/TelegramCore/FlatSerialization",
-        "//submodules/MurMurHash32"
+        "//submodules/MurMurHash32",
+        # MARK: NAGRAM
+        "//Nagram/Settings:NagramSettings",
     ],
     visibility = [
         "//visibility:public",
     ],
 )
 
-filegroup(
-    name = "WyGramGhostProbeSources",
-    srcs = [
-        "Sources/TelegramEngine/Privacy/WyGramGhostMode.swift",
-        "Sources/State/SynchronizePeerReadState.swift",
-        "Sources/State/ManagedLocalInputActivities.swift",
-        "Sources/TelegramEngine/Messages/Stories.swift",
-        "Sources/State/ManagedSynchronizeConsumeMessageContentsOperations.swift",
-        "Sources/State/ManagedSynchronizeViewStoriesOperations.swift",
-        "Sources/State/ManagedAccountPresence.swift",
-        "Sources/ApiUtils/ApiUtils.swift",
-        "Sources/SyncCore/SynchronizeViewStoriesOperation.swift",
+swift_library(
+    name = "TelegramCoreTestsLib",
+    testonly = True,
+    srcs = glob([
+        "Tests/**/*.swift",
+    ]),
+    deps = [
+        ":TelegramCore",
+        "//submodules/SSignalKit/SwiftSignalKit:SwiftSignalKit",
+        "//submodules/TelegramApi:TelegramApi",
+        "//submodules/Utils/RangeSet:RangeSet",
+        "//submodules/MtProtoKit:MtProtoKit",
+        "//submodules/Postbox:Postbox",
+        "//submodules/WebProxyTransport:WebProxyTransport",
+        # InstantPageButtonLinkStyleTests round-trips through the flatc-generated TelegramCore_* types.
+        "//submodules/TelegramCore/FlatBuffers",
+        "//submodules/TelegramCore/FlatSerialization",
     ],
-    visibility = ["//visibility:public"],
+)
+
+ios_test_runner(
+    name = "TelegramCoreTestRunner",
+    device_type = "iPhone 17",
+    os_version = "26.5",
+)
+
+ios_unit_test(
+    name = "TelegramCoreTests",
+    minimum_os_version = "15.0",
+    runner = ":TelegramCoreTestRunner",
+    deps = [
+        ":TelegramCoreTestsLib",
+    ],
+    visibility = [
+        "//visibility:public",
+    ],
+)
+
+# MARK: NAGRAM — migration regressions use the locally available iOS runtime.
+ios_test_runner(
+    name = "WyGramMigrationTestRunner",
+    device_type = "iPhone 18 Pro Max",
+    os_version = "27.0",
+)
+
+ios_unit_test(
+    name = "WyGramMigrationTests",
+    minimum_os_version = "15.0",
+    runner = ":WyGramMigrationTestRunner",
+    deps = [":TelegramCoreTestsLib"],
 )

@@ -1,4 +1,5 @@
 import Foundation
+import NagramSensitiveMedia // MARK: NAGRAM
 import UIKit
 import Display
 import AsyncDisplayKit
@@ -47,10 +48,10 @@ public class StatsMessageItem: ListViewItem, ItemListItem {
         self.contextAction = contextAction
     }
     
-    public func nodeConfiguredForParams(async: @escaping (@escaping () -> Void) -> Void, params: ListViewItemLayoutParams, synchronousLoads: Bool, previousItem: ListViewItem?, nextItem: ListViewItem?, completion: @escaping (ListViewItemNode, @escaping () -> (Signal<Void, NoError>?, (ListViewItemApply) -> Void)) -> Void) {
+    public func nodeConfiguredForParams(async: @escaping (@escaping () -> Void) -> Void, params: ListViewItemLayoutParams, synchronousLoads: Bool, neighbors: ListViewItemNeighbors, completion: @escaping (ListViewItemNode, @escaping () -> (Signal<Void, NoError>?, (ListViewItemApply) -> Void)) -> Void) {
         async {
             let node = StatsMessageItemNode()
-            let (layout, apply) = node.asyncLayout()(self, params, itemListNeighbors(item: self, topItem: previousItem as? ItemListItem, bottomItem: nextItem as? ItemListItem))
+            let (layout, apply) = node.asyncLayout()(self, params, itemListNeighbors(item: self, topFacet: neighbors.previous?.base(ItemListNeighborFacet.self), bottomFacet: neighbors.next?.base(ItemListNeighborFacet.self)))
             
             node.contentSize = layout.contentSize
             node.insets = layout.insets
@@ -63,13 +64,13 @@ public class StatsMessageItem: ListViewItem, ItemListItem {
         }
     }
     
-    public func updateNode(async: @escaping (@escaping () -> Void) -> Void, node: @escaping () -> ListViewItemNode, params: ListViewItemLayoutParams, previousItem: ListViewItem?, nextItem: ListViewItem?, animation: ListViewItemUpdateAnimation, completion: @escaping (ListViewItemNodeLayout, @escaping (ListViewItemApply) -> Void) -> Void) {
+    public func updateNode(async: @escaping (@escaping () -> Void) -> Void, node: @escaping () -> ListViewItemNode, params: ListViewItemLayoutParams, neighbors: ListViewItemNeighbors, animation: ListViewItemUpdateAnimation, completion: @escaping (ListViewItemNodeLayout, @escaping (ListViewItemApply) -> Void) -> Void) {
         Queue.mainQueue().async {
             if let nodeValue = node() as? StatsMessageItemNode {
                 let makeLayout = nodeValue.asyncLayout()
                 
                 async {
-                    let (layout, apply) = makeLayout(self, params, itemListNeighbors(item: self, topItem: previousItem as? ItemListItem, bottomItem: nextItem as? ItemListItem))
+                    let (layout, apply) = makeLayout(self, params, itemListNeighbors(item: self, topFacet: neighbors.previous?.base(ItemListNeighborFacet.self), bottomFacet: neighbors.next?.base(ItemListNeighborFacet.self)))
                     Queue.mainQueue().async {
                         completion(layout, { _ in
                             apply()
@@ -107,6 +108,8 @@ final class StatsMessageItemNode: ListViewItemNode, ItemListItemNode {
     private var nonExtractedRect: CGRect?
     
     var avatarNode: AvatarNode?
+    private let sensitiveMedia = NagramSensitiveMediaLayerBinding() // MARK: NAGRAM
+    private let sensitiveVideoPoster = NagramSensitiveMediaVideoPoster() // MARK: NAGRAM
     let contentImageNode: TransformImageNode
     var storyIndicator: ComponentView<Empty>?
     var storyButton: HighlightTrackingButton?
@@ -282,8 +285,9 @@ final class StatsMessageItemNode: ListViewItemNode, ItemListItemNode {
         
         let currentItem = self.item
         let currentContentImageMedia = self.contentImageMedia
+        let videoPoster = self.sensitiveVideoPoster // MARK: NAGRAM
         
-        return { item, params, neighbors in
+        return { [weak self] item, params, neighbors in
             var updatedTheme: PresentationTheme?
                       
             if currentItem?.presentationData.theme !== item.presentationData.theme {
@@ -375,7 +379,7 @@ final class StatsMessageItemNode: ListViewItemNode, ItemListItemNode {
                             if let image = contentImageMedia as? TelegramMediaImage {
                                 updateImageSignal = mediaGridMessagePhoto(account: item.context.account, userLocation: .peer(item.peer.id), photoReference: .story(peer: peerReference, id: story.id, media: image))
                             } else if let file = contentImageMedia as? TelegramMediaFile {
-                                updateImageSignal = mediaGridMessageVideo(postbox: item.context.account.postbox, userLocation: .peer(item.peer.id), videoReference: .story(peer: peerReference, id: story.id, media: file), autoFetchFullSizeThumbnail: true)
+                                updateImageSignal = mediaGridMessageVideo(postbox: item.context.account.postbox, userLocation: .peer(item.peer.id), videoReference: .story(peer: peerReference, id: story.id, media: file), autoFetchFullSizeThumbnail: true, generatedFrameChanged: videoPoster.observe(file)) // MARK: NAGRAM
                             }
                         }
                     }
@@ -433,7 +437,7 @@ final class StatsMessageItemNode: ListViewItemNode, ItemListItemNode {
                     }
                     
                     let nonExtractedRect = CGRect(origin: CGPoint(), size: CGSize(width: layout.contentSize.width - 16.0, height: layout.contentSize.height))
-                    let extractedRect = CGRect(origin: CGPoint(), size: layout.contentSize).insetBy(dx: 16.0 + params.leftInset, dy: 0.0)
+                    let extractedRect = CGRect(origin: CGPoint(x: 16.0 + params.leftInset, y: 0.0), size: CGSize(width: layout.contentSize.width - 32.0 - params.leftInset - params.rightInset, height: layout.contentSize.height))
                     strongSelf.extractedRect = extractedRect
                     strongSelf.nonExtractedRect = nonExtractedRect
                     
@@ -580,13 +584,21 @@ final class StatsMessageItemNode: ListViewItemNode, ItemListItemNode {
                         strongSelf.maskNode.image = hasCorners ? PresentationResourcesItemList.cornersImage(item.presentationData.theme, top: hasTopCorners, bottom: hasBottomCorners, glass: item.systemStyle == .glass) : nil
                         
                         strongSelf.backgroundNode.frame = CGRect(origin: CGPoint(x: 0.0, y: -min(insets.top, separatorHeight)), size: CGSize(width: params.width, height: contentSize.height + min(insets.top, separatorHeight) + min(insets.bottom, separatorHeight)))
-                        strongSelf.maskNode.frame = strongSelf.backgroundNode.frame.insetBy(dx: params.leftInset, dy: 0.0)
+                        strongSelf.maskNode.frame = strongSelf.backgroundNode.frame.inset(by: UIEdgeInsets(top: 0.0, left: params.leftInset, bottom: 0.0, right: params.rightInset))
                         strongSelf.topStripeNode.frame = CGRect(origin: CGPoint(x: 0.0, y: -min(insets.top, separatorHeight)), size: CGSize(width: params.width, height: separatorHeight))
                         strongSelf.bottomStripeNode.frame = CGRect(origin: CGPoint(x: bottomStripeInset, y: contentSize.height - separatorHeight), size: CGSize(width: params.width - bottomStripeInset, height: separatorHeight))
                     }
                     
                     let contentImageFrame = CGRect(origin: CGPoint(x: contentImageInset, y: floorToScreenPixels((height - contentImageSize.height) / 2.0)), size: contentImageSize)
                     strongSelf.contentImageNode.frame = contentImageFrame
+                    // MARK: NAGRAM — Statistics can show a story thumbnail or a peer avatar in this row.
+                    if !item.isPeer, dimensions != nil, case let .story(_, story) = item.item {
+                        strongSelf.sensitiveMedia.cornerRadius = contentImageSize.width / 2.0
+                        strongSelf.sensitiveMedia.update(context: item.context, peerId: nil, surface: .story, media: story.media, host: strongSelf.contentImageNode.layer, display: .mediaGridThumbnail(story.media, videoPoster: videoPoster))
+                        strongSelf.sensitiveMedia.layout(in: strongSelf.contentImageNode.bounds)
+                    } else {
+                        strongSelf.sensitiveMedia.reset()
+                    }
                     
                     if let avatarNode = strongSelf.avatarNode {
                         avatarNode.frame = contentImageFrame

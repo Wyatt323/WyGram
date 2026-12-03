@@ -1,10 +1,5 @@
 load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library")
 
-sgdeps = [
-    "//Swiftgram/SGSimpleSettings:SGSimpleSettings",
-    "//submodules/TranslateUI:TranslateUI"
-]
-
 swift_library(
     name = "ChatMessageItemImpl",
     module_name = "ChatMessageItemImpl",
@@ -14,8 +9,9 @@ swift_library(
     copts = [
         "-warnings-as-errors",
     ],
-    deps = sgdeps + [
-        "//submodules/Postbox",
+    deps = [
+        "//submodules/TelegramUI/Components/StaticGlassBackground",
+        "//submodules/TelegramUI/Components/GlassBackgroundComponent",
         "//submodules/AsyncDisplayKit",
         "//submodules/Display",
         "//submodules/SSignalKit/SwiftSignalKit",
@@ -42,6 +38,8 @@ swift_library(
         "//submodules/AvatarVideoNode",
         "//submodules/ComponentFlow",
         "//submodules/TelegramUI/Components/EmojiStatusComponent",
+        # MARK: NAGRAM
+        "//Nagram/Settings:NagramSettings",
     ],
     visibility = [
         "//visibility:public",

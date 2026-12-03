@@ -6,6 +6,7 @@ import SwiftSignalKit
 import TelegramPresentationData
 import TextNodeWithEntities
 import AccountContext
+import TextFormat
 
 final class PeerInfoScreenDisclosureItem: PeerInfoScreenItem {
     enum Label {
@@ -35,6 +36,21 @@ final class PeerInfoScreenDisclosureItem: PeerInfoScreenItem {
             }
         }
         
+        /// VoiceOver: the label as read. An attributed label draws its currency glyph as a custom emoji over a "*"
+        /// placeholder; the placeholder is not a word.
+        var accessibilityText: String {
+            if case let .attributedText(text) = self {
+                let mutable = NSMutableAttributedString(attributedString: text)
+                text.enumerateAttribute(ChatTextInputAttributes.customEmoji, in: NSRange(location: 0, length: text.length), options: [.reverse]) { value, range, _ in
+                    if value != nil {
+                        mutable.deleteCharacters(in: range)
+                    }
+                }
+                return accessibilityDisplayedText(mutable)
+            }
+            return self.text
+        }
+        
         var badgeColor: UIColor? {
             switch self {
             case .none, .text, .coloredText, .image, .attributedText, .labelBadge:
@@ -53,9 +69,12 @@ final class PeerInfoScreenDisclosureItem: PeerInfoScreenItem {
     let icon: UIImage?
     let iconSignal: Signal<UIImage?, NoError>?
     let hasArrow: Bool
+    /// What VoiceOver reads for the label when it is not words (a "!" warning badge).
+    let labelAccessibilityText: String?
+    let longPressAction: (() -> Void)?
     let action: (() -> Void)?
     
-    init(id: AnyHashable, label: Label = .none, additionalBadgeLabel: String? = nil, additionalBadgeIcon: UIImage? = nil, text: String, icon: UIImage? = nil, iconSignal: Signal<UIImage?, NoError>? = nil, hasArrow: Bool = true, action: (() -> Void)?) {
+    init(id: AnyHashable, label: Label = .none, additionalBadgeLabel: String? = nil, additionalBadgeIcon: UIImage? = nil, text: String, icon: UIImage? = nil, iconSignal: Signal<UIImage?, NoError>? = nil, hasArrow: Bool = true, labelAccessibilityText: String? = nil, longPressAction: (() -> Void)? = nil, action: (() -> Void)?) {
         self.id = id
         self.label = label
         self.additionalBadgeLabel = additionalBadgeLabel
@@ -64,6 +83,9 @@ final class PeerInfoScreenDisclosureItem: PeerInfoScreenItem {
         self.icon = icon
         self.iconSignal = iconSignal
         self.hasArrow = hasArrow
+        self.labelAccessibilityText = labelAccessibilityText
+        // MARK: NAGRAM — optional hidden action for the Nagram settings entry when the tab bar is hidden.
+        self.longPressAction = longPressAction
         self.action = action
     }
     
@@ -86,6 +108,7 @@ private final class PeerInfoScreenDisclosureItemNode: PeerInfoScreenItemNode {
     private let activateArea: AccessibilityAreaNode
     
     private var iconDisposable = MetaDisposable()
+    private var longPressGestureRecognizer: UILongPressGestureRecognizer?
     
     private var item: PeerInfoScreenDisclosureItem?
     
@@ -139,6 +162,23 @@ private final class PeerInfoScreenDisclosureItemNode: PeerInfoScreenItemNode {
         self.addSubnode(self.activateArea)
     }
     
+    override func didLoad() {
+        super.didLoad()
+        
+        // MARK: NAGRAM — long-press Nagram settings row opens Debug Settings without relying on the tab bar.
+        let longPressGestureRecognizer = UILongPressGestureRecognizer(target: self, action: #selector(self.longPressGesture(_:)))
+        longPressGestureRecognizer.isEnabled = false
+        self.view.addGestureRecognizer(longPressGestureRecognizer)
+        self.longPressGestureRecognizer = longPressGestureRecognizer
+    }
+    
+    @objc private func longPressGesture(_ gestureRecognizer: UILongPressGestureRecognizer) {
+        guard gestureRecognizer.state == .began else {
+            return
+        }
+        self.item?.longPressAction?()
+    }
+    
     deinit {
         self.iconDisposable.dispose()
     }
@@ -152,10 +192,12 @@ private final class PeerInfoScreenDisclosureItemNode: PeerInfoScreenItemNode {
         self.item = item
         
         self.selectionNode.pressed = item.action
+        self.longPressGestureRecognizer?.isEnabled = item.longPressAction != nil
         
         let sideInset: CGFloat = 16.0 + safeInsets.left
+        let sideInsetRight: CGFloat = 16.0 + safeInsets.right
         let leftInset = (item.icon == nil && item.iconSignal == nil ? sideInset : sideInset + 29.0 + 16.0)
-        let rightInset = sideInset + (item.hasArrow ? 18.0 : 0.0)
+        let rightInset = sideInsetRight + (item.hasArrow ? 18.0 : 0.0)
         let separatorInset = item.icon == nil && item.iconSignal == nil ? sideInset : leftInset - 1.0
         let titleFont = Font.regular(presentationData.listsFontSize.itemListBaseFontSize)
         
@@ -209,6 +251,8 @@ private final class PeerInfoScreenDisclosureItemNode: PeerInfoScreenItemNode {
         var labelConstrainWidth = width - textSize.width - (leftInset + rightInset)
         if case .semitransparentBadge = item.label {
             labelConstrainWidth -= 16.0
+        } else {
+            labelConstrainWidth -= 8.0
         }
         let labelSize = self.labelNode.updateLayout(CGSize(width: labelConstrainWidth, height: .greatestFiniteMagnitude))
         
@@ -383,7 +427,17 @@ private final class PeerInfoScreenDisclosureItemNode: PeerInfoScreenItemNode {
         }
         
         self.activateArea.accessibilityLabel = item.text
-        self.activateArea.accessibilityValue = item.label.text
+        // The value is everything the row shows besides its title: a title badge ("NEW") and the label.
+        var accessibilityValues: [String] = []
+        if let additionalBadgeLabel = item.additionalBadgeLabel, !additionalBadgeLabel.isEmpty {
+            accessibilityValues.append(additionalBadgeLabel)
+        }
+        let labelAccessibilityText = item.labelAccessibilityText ?? item.label.accessibilityText
+        if !labelAccessibilityText.isEmpty {
+            accessibilityValues.append(labelAccessibilityText)
+        }
+        self.activateArea.accessibilityValue = accessibilityValues.joined(separator: ", ")
+        self.activateArea.applyPeerInfoRowAction(item.action)
         
         transition.updateFrame(node: self.labelBadgeNode, frame: labelBadgeNodeFrame)
         if self.labelNode.bounds.size != labelFrame.size {

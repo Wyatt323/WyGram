@@ -1,7 +1,9 @@
 import Foundation
+// MARK: NAGRAM — iCloud login-token access follows the installed signature's capabilities.
+import WyGramSupport
 import Postbox
 import SwiftSignalKit
-import TelegramApi
+internal import TelegramApi
 import MtProtoKit
 
 
@@ -90,7 +92,7 @@ func storeFutureLoginToken(accountManager: AccountManager<TelegramAccountManager
         #endif
         
         var cloudValue: [Data] = []
-        if let list = NSUbiquitousKeyValueStore.default.object(forKey: "T_SLTokens") as? [String] {
+        if WyGramICloudCapabilities.current.keyValueStore, let list = NSUbiquitousKeyValueStore.default.object(forKey: "T_SLTokens") as? [String] {
             cloudValue = list.compactMap { string -> Data? in
                 guard let stringData = string.data(using: .utf8) else {
                     return nil
@@ -108,8 +110,10 @@ func storeFutureLoginToken(accountManager: AccountManager<TelegramAccountManager
             tokens.removeLast(tokens.count - 20)
         }
         
-        NSUbiquitousKeyValueStore.default.set(tokens.map { $0.base64EncodedString() }, forKey: "T_SLTokens")
-        NSUbiquitousKeyValueStore.default.synchronize()
+        if WyGramICloudCapabilities.current.keyValueStore {
+            NSUbiquitousKeyValueStore.default.set(tokens.map { $0.base64EncodedString() }, forKey: "T_SLTokens")
+            NSUbiquitousKeyValueStore.default.synchronize()
+        }
         
         transaction.setStoredLoginTokens(tokens)
     }).start()
@@ -143,7 +147,7 @@ func sendFirebaseAuthorizationCode(network: Network, phoneNumber: String, apiId:
 
 public func sendAuthorizationCode(accountManager: AccountManager<TelegramAccountManagerTypes>, account: UnauthorizedAccount, phoneNumber: String, apiId: Int32, apiHash: String, pushNotificationConfiguration: AuthorizationCodePushNotificationConfiguration?, firebaseSecretStream: Signal<[String: String], NoError>, syncContacts: Bool, disableAuthTokens: Bool = false, forcedPasswordSetupNotice: @escaping (Int32) -> (NoticeEntryKey, CodableEntry)?) -> Signal<SendAuthorizationCodeResult, AuthorizationCodeRequestError> {
     var cloudValue: [Data] = []
-    if let list = NSUbiquitousKeyValueStore.default.object(forKey: "T_SLTokens") as? [String] {
+    if WyGramICloudCapabilities.current.keyValueStore, let list = NSUbiquitousKeyValueStore.default.object(forKey: "T_SLTokens") as? [String] {
         cloudValue = list.compactMap { string -> Data? in
             guard let stringData = string.data(using: .utf8) else {
                 return nil
@@ -1397,7 +1401,7 @@ func _internal_performPasswordRecovery(network: Network, code: String, updatedPa
                 flags |= (1 << 1)
             }
 
-            guard let (updatedPasswordHash, updatedPasswordDerivation) = passwordUpdateKDF(encryptionProvider: network.encryptionProvider, password: password, derivation: authData.nextPasswordDerivation) else {
+            guard let (updatedPasswordHash, updatedPasswordDerivation) = passwordUpdateKDF(encryptionProvider: network.encryptionProvider, keychain: network.context.keychain, password: password, derivation: authData.nextPasswordDerivation) else {
                 return .fail(.invalidCode)
             }
 

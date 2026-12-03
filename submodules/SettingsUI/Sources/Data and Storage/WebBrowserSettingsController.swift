@@ -13,6 +13,8 @@ import ItemListPeerActionItem
 import UndoUI
 import WebKit
 import PersistentStringHash
+import NagramStrings // MARK: NAGRAM
+import NagramInAppSafari // MARK: NAGRAM
 
 private final class WebBrowserSettingsControllerArguments {
     let context: AccountContext
@@ -329,10 +331,12 @@ private func webBrowserSettingsControllerEntries(context: AccountContext, presen
     let defaultExternalBrowser = localSettings.defaultWebBrowser ?? "default"
     
     entries.append(.browserHeader(presentationData.theme, presentationData.strings.WebBrowser_OpenLinksIn_Title))
-    entries.append(.browser(presentationData.theme, presentationData.strings.WebBrowser_Telegram.replacingOccurrences(of: "Telegram", with: "WyGram"), nil, nil, !accountSettings.openExternalBrowser, 0))
-        // MARK: Swiftgram
-    entries.append(.browser(presentationData.theme, presentationData.strings.WebBrowser_InAppSafari, .safari, "inApp", accountSettings.openExternalBrowser && localSettings.defaultWebBrowser == "inApp", 1))
-    var index: Int32 = 2
+    entries.append(.browser(presentationData.theme, presentationData.strings.WebBrowser_Telegram, nil, nil, !accountSettings.openExternalBrowser, 0))
+        
+    var index: Int32 = 1
+    // MARK: NAGRAM — "Safari (In-App)": links open in SFSafariViewController.
+    entries.append(.browser(presentationData.theme, ngI18n("Nagram.WebBrowser.InAppSafari", presentationData.strings.baseLanguageCode), .safari, nagramInAppSafariBrowserIdentifier, accountSettings.openExternalBrowser && defaultExternalBrowser == nagramInAppSafariBrowserIdentifier, index))
+    index += 1
     for option in options {
         entries.append(.browser(presentationData.theme, option.title, option.application, option.identifier, accountSettings.openExternalBrowser && option.identifier == defaultExternalBrowser, index))
         index += 1

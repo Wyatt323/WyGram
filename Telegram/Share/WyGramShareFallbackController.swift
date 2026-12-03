@@ -1,6 +1,6 @@
 import UIKit
 import UniformTypeIdentifiers
-import SGAppGroupIdentifier
+import WyGramSupport
 
 // Used when the main account lives in the app's private sandbox. Only selected
 // files are copied; a normal recipient confirmation still happens in WyGram.

@@ -10,6 +10,7 @@ swift_library(
         "-warnings-as-errors",
     ],
     deps = [
+        "//Nagram/SettingsUI:NagramSettingsUI", # MARK: NAGRAM
         "//submodules/AsyncDisplayKit",
         "//submodules/Display",
         "//submodules/TelegramCore",
@@ -29,6 +30,10 @@ swift_library(
         "//submodules/TelegramUI/Components/GlassControls",
         "//submodules/Components/BundleIconComponent",
         "//submodules/Components/MultilineTextComponent",
+        "//submodules/ContextUI",
+        "//submodules/TelegramUI/Components/News/NewsFeedSupport",
+        "//submodules/TelegramUI/Components/News/NewsChannelIsland",
+        "//submodules/TelegramUI/Components/Chat/ChatOverscrollIsland",
     ],
     visibility = [
         "//visibility:public",

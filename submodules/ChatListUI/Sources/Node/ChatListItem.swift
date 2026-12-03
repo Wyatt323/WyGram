@@ -1,4 +1,3 @@
-import SGSimpleSettings
 import Foundation
 import UIKit
 import AsyncDisplayKit
@@ -29,6 +28,10 @@ import AppBundle
 import MultilineTextComponent
 import MultilineTextWithEntitiesComponent
 import ShimmerEffect
+import NagramSensitiveMedia // MARK: NAGRAM
+import NagramSettings
+import NagramSettingsSignal // MARK: NAGRAM
+import NagramStrings // MARK: NAGRAM
 import GlassBackgroundComponent
 
 public enum ChatListItemContent {
@@ -163,6 +166,9 @@ public enum ChatListItemContent {
         public var displayAsTopicList: Bool
         public var tags: [Tag]
         public var customMessageListData: CustomMessageListData?
+        /// The chat side list's "All Messages" row: the parent's own chat, previewing its latest message.
+        public var isSideListAllThreadsItem: Bool
+        public var nagramSuppressActivateInput: Bool // MARK: NAGRAM
         
         public init(
             messages: [EngineMessage],
@@ -189,7 +195,9 @@ public enum ChatListItemContent {
             requiresPremiumForMessaging: Bool,
             displayAsTopicList: Bool,
             tags: [Tag],
-            customMessageListData: CustomMessageListData? = nil
+            customMessageListData: CustomMessageListData? = nil,
+            isSideListAllThreadsItem: Bool = false,
+            nagramSuppressActivateInput: Bool = false // MARK: NAGRAM
         ) {
             self.messages = messages
             self.peer = peer
@@ -216,6 +224,8 @@ public enum ChatListItemContent {
             self.displayAsTopicList = displayAsTopicList
             self.tags = tags
             self.customMessageListData = customMessageListData
+            self.isSideListAllThreadsItem = isSideListAllThreadsItem
+            self.nagramSuppressActivateInput = nagramSuppressActivateInput // MARK: NAGRAM
         }
     }
     
@@ -256,6 +266,9 @@ public enum ChatListItemContent {
         case .loading:
             return nil
         case let .peer(peerData):
+            if peerData.isSideListAllThreadsItem {
+                return nil
+            }
             return .peer(id: peerData.peer.peerId)
         case .groupReference:
             return nil
@@ -487,6 +500,22 @@ public class ChatListItem: ListViewItem {
     let context: AccountContext
     let chatListLocation: ChatListControllerLocation
     let filterData: ChatListItemFilterData?
+    
+    static let sideListInlineAvatarDiameter: CGFloat = 18.0
+    /// The side list's content inset from the list's edges: 12pt inside the highlighted plate (inset 8pt).
+    static let sideListContentInset: CGFloat = 18.0
+    
+    /// A Saved Messages or direct-messages row in the chat side list: the peer's avatar is small and inline before
+    /// the title, as a topic's icon is in the inline list.
+    var isSideListCompactPeerRow: Bool {
+        if !self.interaction.isSideListMode {
+            return false
+        }
+        if case .savedMessagesChats = self.chatListLocation {
+            return true
+        }
+        return false
+    }
     let index: EngineChatList.Item.Index
     public let content: ChatListItemContent
     let editing: Bool
@@ -498,7 +527,25 @@ public class ChatListItem: ListViewItem {
     let useCommunityViewLayout: Bool
     let hideCommunityAvatarBadge: Bool
     let displayHiddenPeerIcon: Bool
+    let nagramPeerRemark: String? // MARK: NAGRAM
     
+    // MARK: NAGRAM — 只控制聊天列表头像，保留社区内部和资料页行为。
+    var nagramUsesAvatarSettings: Bool {
+        guard case .chatList = self.chatListLocation else {
+            return false
+        }
+        return !self.useCommunityViewLayout && !self.hideCommunityAvatarBadge
+    }
+
+    var nagramHidesAvatarStories: Bool {
+        return self.nagramUsesAvatarSettings && NagramSettings.shared.disableChatAvatarStoriesEffective
+    }
+
+    // MARK: NAGRAM — 头像主体只在“打开社区”模式下拦截普通行点击。
+    var nagramOpensCommunityFromAvatar: Bool {
+        return !NagramSettings.shared.disableCommunityChatGrouping && (!self.nagramUsesAvatarSettings || NagramSettings.shared.communityAvatarTapActionValue == .community)
+    }
+
     public let selectable: Bool = true
     
     public var approximateHeight: CGFloat {
@@ -506,8 +553,34 @@ public class ChatListItem: ListViewItem {
     }
     
     let header: ListViewItemHeader?
+
+    public var neighborDescriptor: AnyEquatable {
+        return AnyEquatable(ChatListItemNeighborDescriptor(
+            headerId: self.header?.id,
+            isPinned: self.isPinned,
+            hasActiveRevealControls: self.hasActiveRevealControls,
+            sideListHighlightKey: self.sideListHighlightKey
+        ))
+    }
     
+    var sideListHighlightKey: ChatListSideListHighlightKey? {
+        if !self.interaction.isSideListMode {
+            return nil
+        }
+        if case let .peer(peerData) = self.content, peerData.isSideListAllThreadsItem {
+            return .allThreads
+        }
+        // A topic's or bot thread's row: its chat location names only the parent, the same for every row.
+        if !self.isSideListCompactPeerRow, case let .peer(peerData) = self.content, let threadInfo = peerData.threadInfo {
+            return .thread(peerId: peerData.peer.peerId, threadId: threadInfo.id)
+        }
+        return self.content.chatLocation.flatMap(ChatListSideListHighlightKey.location)
+    }
+
     public var isPinned: Bool {
+        if case let .peer(peerData) = self.content, peerData.isSideListAllThreadsItem {
+            return false
+        }
         switch self.index {
         case let .chatList(index):
             return index.pinningIndex != nil
@@ -520,7 +593,7 @@ public class ChatListItem: ListViewItem {
         }
     }
     
-    public init(presentationData: ChatListPresentationData, context: AccountContext, chatListLocation: ChatListControllerLocation, filterData: ChatListItemFilterData?, index: EngineChatList.Item.Index, content: ChatListItemContent, editing: Bool, hasActiveRevealControls: Bool, selected: Bool, header: ListViewItemHeader?, enabledContextActions: EnabledContextActions?, hiddenOffset: Bool, interaction: ChatListNodeInteraction, useCommunityViewLayout: Bool = false, hideCommunityAvatarBadge: Bool = false, displayHiddenPeerIcon: Bool = false) {
+    public init(presentationData: ChatListPresentationData, context: AccountContext, chatListLocation: ChatListControllerLocation, filterData: ChatListItemFilterData?, index: EngineChatList.Item.Index, content: ChatListItemContent, editing: Bool, hasActiveRevealControls: Bool, selected: Bool, header: ListViewItemHeader?, enabledContextActions: EnabledContextActions?, hiddenOffset: Bool, interaction: ChatListNodeInteraction, useCommunityViewLayout: Bool = false, hideCommunityAvatarBadge: Bool = false, displayHiddenPeerIcon: Bool = false, nagramPeerRemark: String? = nil) { // MARK: NAGRAM
         self.presentationData = presentationData
         self.chatListLocation = chatListLocation
         self.filterData = filterData
@@ -536,13 +609,14 @@ public class ChatListItem: ListViewItem {
         self.interaction = interaction
         self.useCommunityViewLayout = useCommunityViewLayout
         self.hideCommunityAvatarBadge = hideCommunityAvatarBadge
+        self.nagramPeerRemark = nagramPeerRemark // MARK: NAGRAM
         self.displayHiddenPeerIcon = displayHiddenPeerIcon
     }
     
-    public func nodeConfiguredForParams(async: @escaping (@escaping () -> Void) -> Void, params: ListViewItemLayoutParams, synchronousLoads: Bool, previousItem: ListViewItem?, nextItem: ListViewItem?, completion: @escaping (ListViewItemNode, @escaping () -> (Signal<Void, NoError>?, (ListViewItemApply) -> Void)) -> Void) {
+    public func nodeConfiguredForParams(async: @escaping (@escaping () -> Void) -> Void, params: ListViewItemLayoutParams, synchronousLoads: Bool, neighbors: ListViewItemNeighbors, completion: @escaping (ListViewItemNode, @escaping () -> (Signal<Void, NoError>?, (ListViewItemApply) -> Void)) -> Void) {
         async {
             let node = ChatListItemNode()
-            let mergeType = ChatListItem.mergeType(item: self, previousItem: previousItem, nextItem: nextItem)
+            let mergeType = ChatListItem.mergeType(item: self, neighbors: neighbors)
             let first = mergeType.first
             var last = mergeType.last
             let firstWithHeader = mergeType.firstWithHeader
@@ -552,6 +626,7 @@ public class ChatListItem: ListViewItem {
                 last = true
             }
             node.insets = ChatListItemNode.insets(first: first, last: last, firstWithHeader: firstWithHeader)
+            let nextSideListHighlightKey = neighbors.next?.base(ChatListNeighborFacet.self)?.sideListHighlightKey
             
             let (nodeLayout, apply) = node.asyncLayout()(self, params, first, last, firstWithHeader, nextIsPinned, nextHasActiveRevealControls)
             
@@ -561,6 +636,7 @@ public class ChatListItem: ListViewItem {
             Queue.mainQueue().async {
                 completion(node, {
                     return (nil, { _ in
+                        node.nextSideListHighlightKey = nextSideListHighlightKey
                         node.setupItem(item: self, synchronousLoads: synchronousLoads)
                         apply(synchronousLoads, false)
                         node.updateIsHighlighted(transition: .immediate)
@@ -570,14 +646,14 @@ public class ChatListItem: ListViewItem {
         }
     }
     
-    public func updateNode(async: @escaping (@escaping () -> Void) -> Void, node: @escaping () -> ListViewItemNode, params: ListViewItemLayoutParams, previousItem: ListViewItem?, nextItem: ListViewItem?, animation: ListViewItemUpdateAnimation, completion: @escaping (ListViewItemNodeLayout, @escaping (ListViewItemApply) -> Void) -> Void) {
+    public func updateNode(async: @escaping (@escaping () -> Void) -> Void, node: @escaping () -> ListViewItemNode, params: ListViewItemLayoutParams, neighbors: ListViewItemNeighbors, animation: ListViewItemUpdateAnimation, completion: @escaping (ListViewItemNodeLayout, @escaping (ListViewItemApply) -> Void) -> Void) {
         Queue.mainQueue().async {
             assert(node() is ChatListItemNode)
             if let nodeValue = node() as? ChatListItemNode {
                 nodeValue.setupItem(item: self, synchronousLoads: false)
                 let layout = nodeValue.asyncLayout()
                 async {
-                    let mergeType = ChatListItem.mergeType(item: self, previousItem: previousItem, nextItem: nextItem)
+                    let mergeType = ChatListItem.mergeType(item: self, neighbors: neighbors)
                     let first = mergeType.first
                     var last = mergeType.last
                     let firstWithHeader = mergeType.firstWithHeader
@@ -591,9 +667,11 @@ public class ChatListItem: ListViewItem {
                         animated = false
                     }
                     
+                    let nextSideListHighlightKey = neighbors.next?.base(ChatListNeighborFacet.self)?.sideListHighlightKey
                     let (nodeLayout, apply) = layout(self, params, first, last, firstWithHeader, nextIsPinned, nextHasActiveRevealControls)
                     Queue.mainQueue().async {
                         completion(nodeLayout, { _ in
+                            nodeValue.nextSideListHighlightKey = nextSideListHighlightKey
                             apply(false, animated)
                         })
                     }
@@ -603,9 +681,15 @@ public class ChatListItem: ListViewItem {
     }
     
     public func selected(listView: ListView) {
+        self.nagramSelectChat() // MARK: NAGRAM — 与头像回退共用列表原有导航逻辑。
+    }
+
+    fileprivate func nagramSelectChat() {
         switch self.content {
         case .loading:
             break
+        case let .peer(peerData) where peerData.isSideListAllThreadsItem:
+            self.interaction.openSideListAllThreads?()
         case let .peer(peerData):
             if let message = peerData.messages.last, let peer = peerData.peer.peer {
                 if case .community = peer {
@@ -629,23 +713,43 @@ public class ChatListItem: ListViewItem {
                 }
                 self.interaction.messageSelected(selectedPeer, threadId, message, peerData.promoInfo)
             } else if let peer = peerData.peer.peer {
+                if self.nagramSelectPeerWithoutActivatingInput(peer, peerData) { // MARK: NAGRAM
+                    return
+                }
                 self.interaction.peerSelected(peer, nil, nil, peerData.promoInfo, false)
             } else if let peer = peerData.peer.peers[peerData.peer.peerId] {
+                if self.nagramSelectPeerWithoutActivatingInput(peer, peerData) { // MARK: NAGRAM
+                    return
+                }
                 self.interaction.peerSelected(peer, nil, nil, peerData.promoInfo, false)
             }
         case let .groupReference(groupReferenceData):
             self.interaction.groupSelected(groupReferenceData.groupId)
         }
     }
+
+    // MARK: NAGRAM — 预览消息被 hide 规则清空的条目不是真的空会话，走这条路径避免 activateInput 自动弹键盘；
+    // 同时补回 upstream 空会话分支丢掉的 threadId，保证论坛话题仍然进入话题本身。
+    private func nagramSelectPeerWithoutActivatingInput(_ peer: EnginePeer, _ peerData: ChatListItemContent.PeerData) -> Bool {
+        guard peerData.nagramSuppressActivateInput, let action = self.interaction.nagramPeerSelectedWithoutActivatingInput else {
+            return false
+        }
+        var threadId: Int64?
+        if case let .forum(_, _, threadIdValue, _, _) = self.index {
+            threadId = threadIdValue
+        }
+        action(peer, threadId, peerData.promoInfo)
+        return true
+    }
         
-    static func mergeType(item: ChatListItem, previousItem: ListViewItem?, nextItem: ListViewItem?) -> (first: Bool, last: Bool, firstWithHeader: Bool, nextIsPinned: Bool, nextHasActiveRevealControls: Bool) {
+    static func mergeType(item: ChatListItem, neighbors: ListViewItemNeighbors) -> (first: Bool, last: Bool, firstWithHeader: Bool, nextIsPinned: Bool, nextHasActiveRevealControls: Bool) {
         var first = false
         var last = false
         var firstWithHeader = false
-        if let previousItem = previousItem {
+        if neighbors.previous != nil {
             if let header = item.header {
-                if let previousItem = previousItem as? ChatListItem {
-                    firstWithHeader = header.id != previousItem.header?.id
+                if let previousItem = neighbors.previous?.base(HeaderNeighborFacet.self), previousItem.headerFamily == .chatList {
+                    firstWithHeader = header.id != previousItem.headerId
                 } else {
                     firstWithHeader = true
                 }
@@ -656,10 +760,8 @@ public class ChatListItem: ListViewItem {
         }
         var nextIsPinned = false
         var nextHasActiveRevealControls = false
-        if let nextItem = nextItem as? ChatListItem {
-            if case let .chatList(nextIndex) = nextItem.index, nextIndex.pinningIndex != nil {
-                nextIsPinned = true
-            }
+        if let nextItem = neighbors.next?.base(ChatListNeighborFacet.self) {
+            nextIsPinned = nextItem.isPinned
             nextHasActiveRevealControls = nextItem.hasActiveRevealControls
         } else {
             last = true
@@ -668,24 +770,25 @@ public class ChatListItem: ListViewItem {
     }
 }
 
-private let pinIcon = ItemListRevealOptionIcon.animation(animation: "anim_pin", scale: 1.0, offset: 0.0, replaceColors: nil, flip: false, startFrame: 3)
-private let unpinIcon = ItemListRevealOptionIcon.animation(animation: "anim_unpin", scale: 1.0, offset: 0.0, replaceColors: [0x1993fa], flip: false, startFrame: 5)
-private let muteIcon = ItemListRevealOptionIcon.animation(animation: "anim_mute", scale: 1.0, offset: 0.0, replaceColors: [0xff9500], flip: false, startFrame: 3)
-private let unmuteIcon = ItemListRevealOptionIcon.animation(animation: "anim_unmute", scale: 1.0, offset: 0.0, replaceColors: nil, flip: false, startFrame: 3)
-private let deleteIcon = ItemListRevealOptionIcon.animation(animation: "anim_delete", scale: 1.0, offset: 0.0, replaceColors: nil, flip: false, startFrame: 3)
-private let groupIcon = ItemListRevealOptionIcon.animation(animation: "anim_group", scale: 1.0, offset: 0.0, replaceColors: nil, flip: false, startFrame: 5)
-private let ungroupIcon = ItemListRevealOptionIcon.animation(animation: "anim_ungroup", scale: 1.0, offset: 0.0, replaceColors: nil, flip: false, startFrame: 5)
-private let readIcon = ItemListRevealOptionIcon.animation(animation: "anim_read", scale: 1.0, offset: 0.0, replaceColors: nil, flip: false, startFrame: 5)
-private let unreadIcon = ItemListRevealOptionIcon.animation(animation: "anim_unread", scale: 1.0, offset: 0.0, replaceColors: [0x2194fa], flip: false, startFrame: 5)
-private let archiveIcon = ItemListRevealOptionIcon.animation(animation: "anim_archive", scale: 1.0, offset: 2.0, replaceColors: [0xa9a9ad], flip: false, startFrame: 5)
-private let unarchiveIcon = ItemListRevealOptionIcon.animation(animation: "anim_unarchive", scale: 0.52, offset: -6.0, replaceColors: [0xa9a9ad], flip: false, startFrame: 5)
-private let hideIcon = ItemListRevealOptionIcon.animation(animation: "anim_hide", scale: 1.1, offset: 2.0, replaceColors: [0xbdbdc2], flip: false, startFrame: 5)
-private let unhideIcon = ItemListRevealOptionIcon.animation(animation: "anim_hide", scale: 1.0, offset: -15.0, replaceColors: [0xbdbdc2], flip: true, startFrame: 5)
-private let startIcon = ItemListRevealOptionIcon.animation(animation: "anim_play", scale: 1.0, offset: 0.0, replaceColors: [0xbdbdc2], flip: false, startFrame: 5)
-private let closeIcon = ItemListRevealOptionIcon.animation(animation: "anim_pause", scale: 1.0, offset: 0.0, replaceColors: [0xbdbdc2], flip: false, startFrame: 5)
+
+private let pinIcon = ItemListRevealOptionIcon.animation(animation: "anim_pin", scale: 1.0, offset: 0.0, replaceColors: nil, flip: false)
+private let unpinIcon = ItemListRevealOptionIcon.animation(animation: "anim_unpin", scale: 1.0, offset: 0.0, replaceColors: [0x1993fa], flip: false)
+private let muteIcon = ItemListRevealOptionIcon.animation(animation: "anim_mute", scale: 1.0, offset: 0.0, replaceColors: [0xff9500], flip: false)
+private let unmuteIcon = ItemListRevealOptionIcon.animation(animation: "anim_unmute", scale: 1.0, offset: 0.0, replaceColors: nil, flip: false)
+private let deleteIcon = ItemListRevealOptionIcon.animation(animation: "anim_delete", scale: 1.0, offset: 0.0, replaceColors: nil, flip: false)
+private let groupIcon = ItemListRevealOptionIcon.animation(animation: "anim_group", scale: 1.0, offset: 0.0, replaceColors: nil, flip: false)
+private let ungroupIcon = ItemListRevealOptionIcon.animation(animation: "anim_ungroup", scale: 1.0, offset: 0.0, replaceColors: nil, flip: false)
+private let readIcon = ItemListRevealOptionIcon.animation(animation: "anim_read_reveal", scale: 1.0, offset: 0.0, replaceColors: nil, flip: false)
+private let unreadIcon = ItemListRevealOptionIcon.animation(animation: "anim_unread", scale: 1.0, offset: 0.0, replaceColors: [0x2194fa], flip: false)
+private let archiveIcon = ItemListRevealOptionIcon.animation(animation: "anim_archive", scale: 1.0, offset: 2.0, replaceColors: [0xa9a9ad], flip: false)
+private let unarchiveIcon = ItemListRevealOptionIcon.animation(animation: "anim_unarchive", scale: 0.52, offset: -6.0, replaceColors: [0xa9a9ad], flip: false)
+private let hideIcon = ItemListRevealOptionIcon.animation(animation: "anim_hide", scale: 1.1, offset: 2.0, replaceColors: [0xbdbdc2], flip: false)
+private let unhideIcon = ItemListRevealOptionIcon.animation(animation: "anim_hide", scale: 1.0, offset: -15.0, replaceColors: [0xbdbdc2], flip: true)
+private let startIcon = ItemListRevealOptionIcon.animation(animation: "anim_play", scale: 1.0, offset: 0.0, replaceColors: [0xbdbdc2], flip: false)
+private let closeIcon = ItemListRevealOptionIcon.animation(animation: "anim_pause", scale: 1.0, offset: 0.0, replaceColors: [0xbdbdc2], flip: false)
 private let ungroupCommunityIcon = ItemListRevealOptionIcon.animation(animation: "anim_ungroupcom", scale: 0.5, offset: -4.0, replaceColors: nil, flip: false, startFrame: 0)
 
-private enum RevealOptionKey: Int32 {
+enum RevealOptionKey: Int32 {
     case pin
     case unpin
     case mute
@@ -715,19 +818,54 @@ private func canArchivePeer(id: EnginePeer.Id, accountPeerId: EnginePeer.Id) -> 
 }
 
 private func communitySourcePeer(peerData: ChatListItemContent.PeerData, message: EngineMessage) -> EnginePeer? {
-    guard case .community = peerData.peer.peer else {
+    return communitySourcePeer(chatPeer: peerData.peer, message: message)
+}
+
+private func communitySourcePeer(chatPeer: EngineRenderedPeer, message: EngineMessage) -> EnginePeer? {
+    guard case .community = chatPeer.peer else {
         return nil
     }
-    guard message.id.peerId != peerData.peer.peerId else {
+    guard message.id.peerId != chatPeer.peerId else {
         return nil
     }
     if let sourcePeer = message.enginePeers[message.id.peerId] {
         return sourcePeer
     }
-    if let sourcePeer = peerData.peer.peers[message.id.peerId] {
+    if let sourcePeer = chatPeer.peers[message.id.peerId] {
         return sourcePeer
     }
     return nil
+}
+
+enum ChatListCommunitySourcePlacement: Equatable {
+    /// After the author on the line above the preview ("Author ▸ Source").
+    case authorLine
+    /// In front of the preview, after the author ("Author › Source: text", `chatListCommunityPreviewAuthor`), as a
+    /// group's author is inlined.
+    case previewPrefix
+}
+
+/// The chat a collapsed community row names for its last message, and where. A row with folder tags has one preview
+/// line, because the tags take the last one, so the name goes in front of the preview: on a line of its own it pushed
+/// the preview onto the tags' line, under them.
+func chatListCommunitySource(chatPeer: EngineRenderedPeer, message: EngineMessage, hasTags: Bool) -> (peer: EnginePeer, placement: ChatListCommunitySourcePlacement)? {
+    guard let sourcePeer = communitySourcePeer(chatPeer: chatPeer, message: message) else {
+        return nil
+    }
+    return (sourcePeer, hasTags ? .previewPrefix : .authorLine)
+}
+
+/// The author a community row with folder tags names before the source chat in front of the preview ("Author › Source:
+/// text"), the order of the line above the preview without tags. `authorTitle` is the author that line would show. No
+/// author when it shows none, or when the author is the source chat itself (a channel's post), which would name it twice.
+func chatListCommunityPreviewAuthor(authorTitle: String?, authorId: EnginePeer.Id?, sourcePeerId: EnginePeer.Id) -> String? {
+    guard let authorTitle, !authorTitle.isEmpty else {
+        return nil
+    }
+    if authorId == sourcePeerId {
+        return nil
+    }
+    return authorTitle
 }
 
 public struct ChatListItemFilterData: Equatable {
@@ -763,8 +901,8 @@ private func revealOptions(strings: PresentationStrings, theme: PresentationThem
             }
         }
     }
-    if canDelete && !SGSimpleSettings.shared.disableDeleteChatSwipeOption {
-        options.append(ItemListRevealOption(key: RevealOptionKey.delete.rawValue, title: strings.Common_Delete, icon: deleteIcon, color: theme.list.itemDisclosureActions.destructive.fillColor, iconColor: theme.list.itemDisclosureActions.destructive.foregroundColor, textColor: theme.chatList.dateTextColor))
+    if canDelete {
+        options.append(ItemListRevealOption(key: RevealOptionKey.delete.rawValue, title: strings.Common_Delete, icon: deleteIcon, color: theme.list.itemDisclosureActions.destructive.fillColor, iconColor: theme.list.itemDisclosureActions.destructive.foregroundColor, textColor: theme.chatList.dateTextColor, isDestructive: true))
     }
     if case .savedMessagesChats = location {
     } else {
@@ -851,8 +989,8 @@ private func forumThreadRevealOptions(strings: PresentationStrings, theme: Prese
             }
         }
     }
-    if canDelete && !SGSimpleSettings.shared.disableDeleteChatSwipeOption {
-        options.append(ItemListRevealOption(key: RevealOptionKey.delete.rawValue, title: strings.Common_Delete, icon: deleteIcon, color: theme.list.itemDisclosureActions.destructive.fillColor, iconColor: theme.list.itemDisclosureActions.destructive.foregroundColor, textColor: theme.chatList.dateTextColor))
+    if canDelete {
+        options.append(ItemListRevealOption(key: RevealOptionKey.delete.rawValue, title: strings.Common_Delete, icon: deleteIcon, color: theme.list.itemDisclosureActions.destructive.fillColor, iconColor: theme.list.itemDisclosureActions.destructive.foregroundColor, textColor: theme.chatList.dateTextColor, isDestructive: true))
     }
     if canOpenClose {
         if !isEditing {
@@ -895,9 +1033,7 @@ private func leftRevealOptions(strings: PresentationStrings, theme: Presentation
                 if isPinned {
                     options.append(ItemListRevealOption(key: RevealOptionKey.unpin.rawValue, title: strings.DialogList_Unpin, icon: unpinIcon, color: theme.list.itemDisclosureActions.constructive.fillColor, iconColor: theme.list.itemDisclosureActions.constructive.foregroundColor, textColor: theme.chatList.dateTextColor))
                 } else {
-                    if filterData == nil || peer.id.namespace != Namespaces.Peer.SecretChat {
-                        options.append(ItemListRevealOption(key: RevealOptionKey.pin.rawValue, title: strings.DialogList_Pin, icon: pinIcon, color: theme.list.itemDisclosureActions.constructive.fillColor, iconColor: theme.list.itemDisclosureActions.constructive.foregroundColor, textColor: theme.chatList.dateTextColor))
-                    }
+                    options.append(ItemListRevealOption(key: RevealOptionKey.pin.rawValue, title: strings.DialogList_Pin, icon: pinIcon, color: theme.list.itemDisclosureActions.constructive.fillColor, iconColor: theme.list.itemDisclosureActions.constructive.foregroundColor, textColor: theme.chatList.dateTextColor))
                 }
             }
             return options
@@ -966,18 +1102,19 @@ private let playIconImage = UIImage(bundleImageName: "Chat List/MiniThumbnailPla
 
 private final class ChatListMediaPreviewNode: ASDisplayNode {
     private let context: AccountContext
-    let message: EngineMessage
     let media: EngineMedia
     
+    // MARK: NAGRAM
+    private let sensitiveMediaBinding = NagramSensitiveMediaLayerBinding()
+    private let sensitiveVideoPoster = NagramSensitiveMediaVideoPoster()
     private let imageNode: TransformImageNode
     private let playIcon: ASImageNode
     
-    private var requestedImage: Bool = false
+    private var requestedSpoiler: Bool? // MARK: NAGRAM — A cached thumbnail also depends on its blur.
     private var disposable: Disposable?
     
-    init(context: AccountContext, message: EngineMessage, media: EngineMedia) {
+    init(context: AccountContext, media: EngineMedia) {
         self.context = context
-        self.message = message
         self.media = media
         
         self.imageNode = TransformImageNode()
@@ -994,36 +1131,38 @@ private final class ChatListMediaPreviewNode: ASDisplayNode {
         self.disposable?.dispose()
     }
     
-    func updateLayout(size: CGSize, synchronousLoads: Bool) {
+    func updateLayout(message: EngineMessage, surface: NagramSensitiveMediaSurface, size: CGSize, synchronousLoads: Bool) { // MARK: NAGRAM
         if let image = self.playIcon.image {
             self.playIcon.frame = CGRect(origin: CGPoint(x: floor((size.width - image.size.width) / 2.0), y: floor((size.height - image.size.height) / 2.0)), size: image.size)
         }
         
-        let hasSpoiler = self.message.attributes.contains(where: { $0 is MediaSpoilerMessageAttribute })
+        let hasSpoiler = self.context.shouldConcealMediaSpoiler(message) // MARK: NAGRAM
         
+        var analysisMedia = self.media // MARK: NAGRAM
         var isRound = false
         var dimensions = CGSize(width: 100.0, height: 100.0)
         if case let .image(image) = self.media {
             self.playIcon.isHidden = true
             if let largest = largestImageRepresentation(image.representations) {
                 dimensions = largest.dimensions.cgSize
-                if !self.requestedImage {
-                    self.requestedImage = true
-                    let signal = mediaGridMessagePhoto(account: self.context.account, userLocation: .peer(self.message.id.peerId), photoReference: .message(message: MessageReference(self.message._asMessage()), media: image), fullRepresentationSize: CGSize(width: 36.0, height: 36.0), blurred: hasSpoiler, synchronousLoad: synchronousLoads)
+                if self.requestedSpoiler != hasSpoiler {
+                    self.requestedSpoiler = hasSpoiler
+                    let signal = mediaGridMessagePhoto(account: self.context.account, userLocation: .peer(message.id.peerId), photoReference: .message(message: MessageReference(message._asMessage()), media: image), fullRepresentationSize: CGSize(width: 36.0, height: 36.0), blurred: hasSpoiler, synchronousLoad: synchronousLoads)
                     self.imageNode.setSignal(signal, attemptSynchronously: synchronousLoads)
                 }
             } else {
-                let signal = chatSecretPhoto(account: self.context.account, userLocation: .peer(self.message.id.peerId), photoReference: .standalone(media: image), ignoreFullSize: true, synchronousLoad: synchronousLoads)
+                let signal = chatSecretPhoto(account: self.context.account, userLocation: .peer(message.id.peerId), photoReference: .standalone(media: image), ignoreFullSize: true, synchronousLoad: synchronousLoads)
                 self.imageNode.setSignal(signal, attemptSynchronously: synchronousLoads)
             }
         } else if case let .action(action) = self.media, case let .suggestedProfilePhoto(image) = action.action, let image = image {
+            analysisMedia = .image(image) // MARK: NAGRAM
             isRound = true
             self.playIcon.isHidden = true
             if let largest = largestImageRepresentation(image.representations) {
                 dimensions = largest.dimensions.cgSize
-                if !self.requestedImage {
-                    self.requestedImage = true
-                    let signal = mediaGridMessagePhoto(account: self.context.account, userLocation: .peer(self.message.id.peerId), photoReference: .message(message: MessageReference(self.message._asMessage()), media: image), fullRepresentationSize: CGSize(width: 36.0, height: 36.0), synchronousLoad: synchronousLoads)
+                if self.requestedSpoiler != hasSpoiler {
+                    self.requestedSpoiler = hasSpoiler
+                    let signal = mediaGridMessagePhoto(account: self.context.account, userLocation: .peer(message.id.peerId), photoReference: .message(message: MessageReference(message._asMessage()), media: image), fullRepresentationSize: CGSize(width: 36.0, height: 36.0), synchronousLoad: synchronousLoads)
                     self.imageNode.setSignal(signal, attemptSynchronously: synchronousLoads)
                 }
             }
@@ -1038,9 +1177,9 @@ private final class ChatListMediaPreviewNode: ASDisplayNode {
             }
             if let mediaDimensions = file.dimensions {
                 dimensions = mediaDimensions.cgSize
-                if !self.requestedImage {
-                    self.requestedImage = true
-                    let signal = mediaGridMessageVideo(postbox: self.context.account.postbox, userLocation: .peer(self.message.id.peerId), videoReference: .message(message: MessageReference(self.message._asMessage()), media: file), synchronousLoad: synchronousLoads, autoFetchFullSizeThumbnail: true, useMiniThumbnailIfAvailable: true, blurred: hasSpoiler)
+                if self.requestedSpoiler != hasSpoiler {
+                    self.requestedSpoiler = hasSpoiler
+                    let signal = mediaGridMessageVideo(postbox: self.context.account.postbox, userLocation: .peer(message.id.peerId), videoReference: .message(message: MessageReference(message._asMessage()), media: file), synchronousLoad: synchronousLoads, autoFetchFullSizeThumbnail: true, useMiniThumbnailIfAvailable: true, blurred: hasSpoiler, generatedFrameChanged: self.sensitiveVideoPoster.observe(file)) // MARK: NAGRAM
                     self.imageNode.setSignal(signal, attemptSynchronously: synchronousLoads)
                 }
             }
@@ -1059,6 +1198,10 @@ private final class ChatListMediaPreviewNode: ASDisplayNode {
         self.imageNode.frame = CGRect(origin: CGPoint(), size: size)
         let apply = makeLayout(TransformImageArguments(corners: ImageCorners(radius: radius), imageSize: dimensions.aspectFilled(size), boundingSize: size, intrinsicInsets: UIEdgeInsets()))
         apply()
+        // MARK: NAGRAM
+        self.sensitiveMediaBinding.cornerRadius = radius
+        self.sensitiveMediaBinding.update(context: self.context, peerId: message.id.peerId, surface: surface, media: analysisMedia, host: self.imageNode.layer, display: .mediaGridThumbnail(analysisMedia, width: 36, videoPoster: self.sensitiveVideoPoster), allowsPersistentCache: message.allowsSensitiveMediaDiskCache)
+        self.sensitiveMediaBinding.layout(in: self.imageNode.bounds)
     }
 }
 
@@ -1370,7 +1513,10 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
         var media: EngineMedia
         var size: CGSize
         
-        init(message: EngineMessage, media: EngineMedia, size: CGSize) {
+        let sensitiveMediaSurface: NagramSensitiveMediaSurface // MARK: NAGRAM
+
+        init(message: EngineMessage, media: EngineMedia, size: CGSize, sensitiveMediaSurface: NagramSensitiveMediaSurface = .chat) {
+            self.sensitiveMediaSurface = sensitiveMediaSurface
             self.message = message
             self.media = media
             self.size = size
@@ -1389,12 +1535,14 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
     private let communityAvatarShadowNode: ASImageNode
     private var communityAvatarBadgeBackgroundView: GlassBackgroundView?
     private var communityAvatarBadgeIconView: GlassBackgroundView.ContentImageView?
+    private var nagramCommunityArrowButton: UIButton? // MARK: NAGRAM
     public let avatarNode: AvatarNode
     var avatarIconView: ComponentHostView<Empty>?
     var avatarIconComponent: EmojiStatusComponent?
     var avatarVideoNode: AvatarVideoNode?
     var avatarTapRecognizer: UITapGestureRecognizer?
     private var avatarMediaNode: ChatListMediaPreviewNode?
+    private var nagramRowSettingsDisposable: Disposable? // MARK: NAGRAM
     
     private var inlineNavigationMarkLayer: SimpleLayer?
     
@@ -1470,6 +1618,18 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
     private var onlineIsVoiceChat: Bool = false
     private var currentOnline: Bool?
     
+    /// State the row shows only as icons (pin, muted bell), read out after the title.
+    private var accessibilityIsPinned: Bool = false
+    private var accessibilityIsMuted: Bool = false
+    /// Shown text the row's label and value read besides the title and the last message: the verified / premium /
+    /// scam / fake badge, the date, and the draft or typing line when the row shows one instead of the message.
+    private var accessibilityCredibilityText: String?
+    private var accessibilityDateText: String?
+    private var accessibilityDraftText: String?
+    private var accessibilityActivityText: String?
+    /// The custom actions are rebuilt only when this changes (option keys and names, open-app and "More" presence).
+    private var accessibilityCustomActionsKey: [String]?
+    
     override public var canBeSelected: Bool {
         if self.selectableControlNode != nil || self.item?.editing == true {
             return false
@@ -1520,10 +1680,25 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                     if item.context.account.peerId == chatMainPeer.id {
                         result += item.presentationData.strings.DialogList_SavedMessages
                     } else {
-                        result += chatMainPeer.displayTitle(strings: item.presentationData.strings, displayOrder: item.presentationData.nameDisplayOrder)
+                        result += item.nagramPeerRemark ?? chatMainPeer.displayTitle(strings: item.presentationData.strings, displayOrder: item.presentationData.nameDisplayOrder) // MARK: NAGRAM
+                    }
+                    if let accessibilityCredibilityText = self.accessibilityCredibilityText {
+                        result += ", \(accessibilityCredibilityText)"
                     }
                     if let combinedReadState = peerData.combinedReadState, combinedReadState.count > 0 {
                         result += "\n\(item.presentationData.strings.VoiceOver_Chat_UnreadMessages(combinedReadState.count))"
+                    }
+                    if peerData.hasUnseenMentions {
+                        result += "\n\(item.presentationData.strings.VoiceOver_ChatList_UnreadMentions)"
+                    }
+                    if peerData.hasUnseenReactions {
+                        result += "\n\(item.presentationData.strings.VoiceOver_ChatList_UnreadReactions)"
+                    }
+                    if self.accessibilityIsPinned {
+                        result += "\n\(item.presentationData.strings.VoiceOver_ChatList_Pinned)"
+                    }
+                    if self.accessibilityIsMuted {
+                        result += "\n\(item.presentationData.strings.VoiceOver_ChatList_Muted)"
                     }
                     return result
             }
@@ -1536,10 +1711,34 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
             guard let item = self.item else {
                 return nil
             }
+            if case .loading = item.content {
+                return nil
+            }
+            // The typing line and a draft stand where the last message is shown, so they are read in its place.
+            var result: String?
+            if case .peer = item.content, let accessibilityActivityText = self.accessibilityActivityText {
+                result = accessibilityActivityText
+            } else if case .peer = item.content, let accessibilityDraftText = self.accessibilityDraftText {
+                result = accessibilityDraftText
+            } else {
+                result = self.lastMessageAccessibilityValue(item: item)
+            }
+            if let accessibilityDateText = self.accessibilityDateText {
+                result = result.flatMap { "\($0)\n\(accessibilityDateText)" } ?? accessibilityDateText
+            }
+            return result
+        } set(value) {
+        }
+    }
+    
+    private func lastMessageAccessibilityValue(item: ChatListItem) -> String? {
             switch item.content {
                 case .loading:
                     return nil
                 case let .groupReference(groupReferenceData):
+                    if NagramSettings.shared.hideSavedAndArchivedMessagesInList { // MARK: NAGRAM
+                        return ngI18n("Nagram.MessagePlaceholderInArchived", item.presentationData.strings.baseLanguageCode)
+                    }
                     let peers = groupReferenceData.peers
                     let messageValue = groupReferenceData.message
                     if let message = messageValue, let peer = peers.first?.peer {
@@ -1550,11 +1749,11 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                         } else {
                             result += item.presentationData.strings.VoiceOver_ChatList_OutgoingMessage
                         }
-                        let (_, initialHideAuthor, messageText, _, _, _, _) = chatListItemStrings(strings: item.presentationData.strings, nameDisplayOrder: item.presentationData.nameDisplayOrder, dateTimeFormat: item.presentationData.dateTimeFormat, contentSettings: item.context.currentContentSettings.with { $0 }, messages: messages, chatPeer: peer, accountPeerId: item.context.account.peerId, isPeerGroup: false)
+                        let (_, initialHideAuthor, messageText, _, _, _, richTextPreview) = chatListItemStrings(strings: item.presentationData.strings, nameDisplayOrder: item.presentationData.nameDisplayOrder, dateTimeFormat: item.presentationData.dateTimeFormat, contentSettings: item.context.currentContentSettings.with { $0 }, messages: messages, chatPeer: peer, accountPeerId: item.context.account.peerId, isPeerGroup: false)
                         if message.flags.contains(.Incoming), !initialHideAuthor, let author = message.author, case .user = author {
                             result += "\n\(item.presentationData.strings.VoiceOver_ChatList_MessageFrom(author.displayTitle(strings: item.presentationData.strings, displayOrder: item.presentationData.nameDisplayOrder)).string)"
                         }
-                        result += "\n\(messageText)"
+                        result += "\n\(richTextPreview.map(instantPagePreviewPlainText) ?? messageText)"
                         return result
                     } else if !peers.isEmpty {
                         var result = ""
@@ -1577,6 +1776,9 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                         return item.presentationData.strings.VoiceOver_ChatList_MessageEmpty
                     }
                 case let .peer(peerData):
+                    if NagramSettings.shared.hideSavedAndArchivedMessagesInList, peerData.peer.peerId == item.context.account.peerId, case .chatList = item.chatListLocation { // MARK: NAGRAM
+                        return ngI18n("Nagram.MessagePlaceholderInSaved", item.presentationData.strings.baseLanguageCode)
+                    }
                     if let message = peerData.messages.last {
                         var result = ""
                         if message.flags.contains(.Incoming) {
@@ -1597,8 +1799,6 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                         return item.presentationData.strings.VoiceOver_ChatList_MessageEmpty
                     }
             }
-        } set(value) {
-        }
     }
     
     override public var visibility: ListViewItemNodeVisibility {
@@ -1827,6 +2027,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
 
     deinit {
         self.cachedDataDisposable.dispose()
+        self.nagramRowSettingsDisposable?.dispose() // MARK: NAGRAM
     }
     
     override public func secondaryAction(at point: CGPoint) {
@@ -1839,6 +2040,30 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
     func setupItem(item: ChatListItem, synchronousLoads: Bool) {
         let previousItem = self.item
         self.item = item
+
+        // MARK: NAGRAM — 节点级订阅同时覆盖已有列表、搜索结果和节点复用。
+        if self.nagramRowSettingsDisposable == nil {
+            self.nagramRowSettingsDisposable = (combineLatest(
+                nagramBoolSignal("nagram.hideStories", defaultValue: false),
+                nagramBoolSignal("nagram.disableChatAvatarStories", defaultValue: false),
+                nagramStringSignal("nagram.communityAvatarTapAction", defaultValue: NagramCommunityAvatarTapAction.community.rawValue),
+                nagramBoolSignal("nagram.disableCommunityChatGrouping", defaultValue: false),
+                nagramAutoShowMaskedContentSignal() // MARK: NAGRAM
+            )
+            |> deliverOnMainQueue).start(next: { [weak self] _ in
+                // 异步到下一轮，避免初始订阅重入和 UserDefaults setter 的独占访问。
+                Queue.mainQueue().justDispatch { [weak self] in
+                    guard let self, let item = self.item else {
+                        return
+                    }
+                    self.setupItem(item: item, synchronousLoads: false)
+                    if let params = self.layoutParams {
+                        let (_, apply) = self.asyncLayout()(item, params.6, params.1, params.2, params.3, params.4, params.5)
+                        let _ = apply(false, false)
+                    }
+                }
+            })
+        }
         
         var storyState: ChatListItemContent.StoryState?
         if case let .peer(peerData) = item.content {
@@ -1846,10 +2071,16 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
         } else if case let .groupReference(groupReference) = item.content {
             storyState = groupReference.storyState
         }
-        // MARK: Swiftgram
-        let sgCompactChatList = SGSimpleSettings.shared.compactChatList
-        let sgCompactMessagePreview = SGCompactMessagePreviewLayout.isEnabled()
-        let sgAvatarScaleDivisor: CGFloat = SGCompactMessagePreviewLayout.avatarScaleDivisor(compactChatList: sgCompactChatList, compactMessagePreview: sgCompactMessagePreview)
+        
+        // MARK: NAGRAM — 关闭头像动态时同时移除动态圈、直播标记和手势。
+        if item.nagramHidesAvatarStories {
+            storyState = nil
+        }
+        // MARK: NAGRAM — 已过期的空动态状态不应抢占社区或聊天点击。
+        if item.nagramUsesAvatarSettings, let stats = storyState?.stats, stats.totalCount == 0 && !stats.hasLiveItems {
+            storyState = nil
+        }
+
         var peer: EnginePeer?
         var displayAsMessage = false
         var enablePreview = true
@@ -1873,9 +2104,6 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                     peerIsMonoforum = true
                 }
                 peerLinkedCommunityId = peerData.peer.peer?.containerPeerId
-            }
-            if peerData.peer.peerId.namespace == Namespaces.Peer.SecretChat {
-                enablePreview = false
             }
         case let .groupReference(groupReferenceData):
             if let previousItem = previousItem, case let .groupReference(previousGroupReferenceData) = previousItem.content, groupReferenceData.hiddenByDefault != previousGroupReferenceData.hiddenByDefault {
@@ -1901,7 +2129,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
             lineWidth: 2.33,
             inactiveLineWidth: 1.33
         ), transition: .immediate)
-        self.avatarNode.isUserInteractionEnabled = !item.useCommunityViewLayout && ((storyState != nil && !peerIsCommunity) || peerLinkedCommunityId != nil)
+        self.avatarNode.isUserInteractionEnabled = !item.useCommunityViewLayout && !item.editing && !item.hasActiveRevealControls && ((storyState != nil && !peerIsCommunity) || (peerLinkedCommunityId != nil && item.nagramOpensCommunityFromAvatar)) // MARK: NAGRAM — 其余模式让头像主体走普通行点击
         
         if let stats = storyState?.stats, stats.hasLiveItems {
             if self.avatarLiveBadge == nil {
@@ -1997,6 +2225,11 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
             }
             var overrideImage: AvatarNodeImageOverride?
             if case let .peer(peerData) = item.content, peerData.customMessageListData != nil {
+            } else if case let .peer(peerData) = item.content, peerData.isSideListAllThreadsItem {
+                // Saved Messages' bookmark; a channel's direct messages keep the channel's avatar.
+                if peer.id == item.context.account.peerId {
+                    overrideImage = .savedMessagesIcon
+                }
             } else if peer.id.isReplies {
                 overrideImage = .repliesIcon
             } else if peer.id.isAnonymousSavedMessages {
@@ -2025,11 +2258,17 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                     isForumAvatar = true
                 }
             }
-            // MARK: Swiftgram
-            var avatarDiameter = min(60.0, floor(item.presentationData.fontSize.baseDisplaySize * 60.0 / 17.0)) / sgAvatarScaleDivisor
+            
+            var avatarDiameter = min(60.0, floor(item.presentationData.fontSize.baseDisplaySize * 60.0 / 17.0))
+            if NagramSettings.shared.chatListCompact { // MARK: NAGRAM
+                avatarDiameter = floor(avatarDiameter / 1.5)
+            }
             
             if case let .peer(peerData) = item.content, let customMessageListData = peerData.customMessageListData, customMessageListData.commandPrefix != nil {
                 avatarDiameter = 40.0
+            }
+            if item.isSideListCompactPeerRow {
+                avatarDiameter = ChatListItem.sideListInlineAvatarDiameter
             }
                 
             if avatarDiameter != 60.0 {
@@ -2142,9 +2381,9 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
         self.contextContainer.isGestureEnabled = enablePreview && !item.editing
     }
     
-    override public func layoutForParams(_ params: ListViewItemLayoutParams, item: ListViewItem, previousItem: ListViewItem?, nextItem: ListViewItem?) {
+    override public func layoutForParams(_ params: ListViewItemLayoutParams, item: ListViewItem, neighbors: ListViewItemNeighbors) {
         let layout = self.asyncLayout()
-        let (first, last, firstWithHeader, nextIsPinned, nextHasActiveRevealControls) = ChatListItem.mergeType(item: item as! ChatListItem, previousItem: previousItem, nextItem: nextItem)
+        let (first, last, firstWithHeader, nextIsPinned, nextHasActiveRevealControls) = ChatListItem.mergeType(item: item as! ChatListItem, neighbors: neighbors)
         let (nodeLayout, apply) = layout(item as! ChatListItem, params, first, last, firstWithHeader, nextIsPinned, nextHasActiveRevealControls)
         apply(false, false)
         self.contentSize = nodeLayout.contentSize
@@ -2164,12 +2403,19 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
     }
     
     var reallyHighlighted: Bool {
-        var reallyHighlighted = self.isHighlighted || self.isRevealOptionsActive
+        var reallyHighlighted = self.isHighlighted
         if let item = self.item {
+            // The parent's own chat is open when the side list highlights no thread.
+            if case let .peer(peerData) = item.content, peerData.isSideListAllThreadsItem, item.interaction.isSideListMode, item.interaction.highlightedChatLocation == nil {
+                reallyHighlighted = true
+            }
             if let itemChatLocation = item.content.chatLocation {
                 if itemChatLocation == item.interaction.highlightedChatLocation?.location {
                     reallyHighlighted = true
                 }
+            }
+            if item.sideListHighlightKey?.matchesThread(item.interaction.highlightedChatLocation?.location) == true {
+                reallyHighlighted = true
             }
             if case let .peer(peerData) = item.content, let customMessageListData = peerData.customMessageListData {
                 if customMessageListData.isInTransparentContainer {
@@ -2180,38 +2426,56 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
         return reallyHighlighted
     }
     
+    var nextSideListHighlightKey: ChatListSideListHighlightKey?
+    private var separatorBaseIsHidden = false
+    
+    /// In the chat side list the separators above and below the highlighted plate are hidden; this row's separator is
+    /// the one between it and the next row.
+    func updateSideListSeparatorVisibility() {
+        guard let item = self.item, item.interaction.isSideListMode else {
+            return
+        }
+        var nextIsHighlighted = false
+        switch self.nextSideListHighlightKey {
+        case .allThreads:
+            nextIsHighlighted = item.interaction.highlightedChatLocation == nil
+        case let .location(location):
+            nextIsHighlighted = item.interaction.highlightedChatLocation?.location == location
+        case let .thread(peerId, threadId):
+            nextIsHighlighted = ChatListSideListHighlightKey.thread(peerId: peerId, threadId: threadId).matchesThread(item.interaction.highlightedChatLocation?.location)
+        case .none:
+            break
+        }
+        self.separatorNode.isHidden = self.separatorBaseIsHidden || self.reallyHighlighted || nextIsHighlighted
+    }
+    
     func updateIsHighlighted(transition: ContainedViewLayoutTransition) {
+        defer {
+            self.updateSideListSeparatorVisibility()
+        }
         let highlightProgress: CGFloat = self.item?.interaction.highlightedChatLocation?.progress ?? 1.0
-        transition.updateCornerRadius(node: self.highlightedBackgroundNode, cornerRadius: self.isRevealOptionsActive ? 26.0 : 0.0)
         self.updateSeparatorAlpha(transition: transition)
         
-        if self.reallyHighlighted {
-            if self.highlightedBackgroundNode.supernode == nil {
-                self.insertSubnode(self.highlightedBackgroundNode, aboveSubnode: self.separatorNode)
-                self.highlightedBackgroundNode.alpha = 0.0
-            }
-            self.highlightedBackgroundNode.layer.removeAllAnimations()
-            transition.updateAlpha(layer: self.highlightedBackgroundNode.layer, alpha: highlightProgress)
-            
+        var allowsRevealHighlight = true
+        if let item = self.item, case let .peer(peerData) = item.content, peerData.customMessageListData?.isInTransparentContainer == true {
+            allowsRevealHighlight = false
+        }
+        // Only a pre-existing selection participates in deselection progress.
+        // An unrelated row (or its swipe surface) must not acquire that highlight.
+        let baseAlpha = self.reallyHighlighted ? highlightProgress : (self.highlightedBackgroundNode.supernode != nil && !self.isRevealOptionsActive ? 1.0 - highlightProgress : 0.0)
+        self.updateRevealOptionsHighlightedBackgroundNode(self.highlightedBackgroundNode, isHighlighted: baseAlpha > 0, transition: transition, aboveNodes: [self.separatorNode, self.backgroundNode], highlightAlpha: baseAlpha, allowsRevealHighlight: allowsRevealHighlight)
+        if self.highlightedBackgroundNode.alpha > 0 && self.highlightedBackgroundNode.supernode != nil {
             if let compoundHighlightingNode = self.compoundHighlightingNode {
-                transition.updateAlpha(layer: compoundHighlightingNode.layer, alpha: 0.0)
+                transition.updateAlpha(layer: compoundHighlightingNode.layer, alpha: self.authorNode.alpha * (1.0 - self.highlightedBackgroundNode.alpha))
             }
             
             if let item = self.item, case .chatList = item.index {
                 self.onlineNode.setImage(PresentationResourcesChatList.recentStatusOnlineIcon(item.presentationData.theme, state: .highlighted, voiceChat: self.onlineIsVoiceChat), color: nil, transition: transition)
-                self.starView?.setOutlineColor(item.presentationData.theme.chatList.itemHighlightedBackgroundColor, transition: transition)
+                let baseColor = item.isPinned ? item.presentationData.theme.chatList.pinnedItemBackgroundColor : item.presentationData.theme.chatList.itemBackgroundColor
+                let highlightColor = self.highlightedBackgroundNode.backgroundColor ?? item.presentationData.theme.chatList.itemHighlightedBackgroundColor
+                self.starView?.setOutlineColor(highlightColor.mixedWith(baseColor, alpha: 1.0 - self.highlightedBackgroundNode.alpha), transition: transition)
             }
         } else {
-            if self.highlightedBackgroundNode.supernode != nil {
-                transition.updateAlpha(layer: self.highlightedBackgroundNode.layer, alpha: 1.0 - highlightProgress, completion: { [weak self] completed in
-                    if let strongSelf = self {
-                        if completed {
-                            strongSelf.highlightedBackgroundNode.removeFromSupernode()
-                        }
-                    }
-                })
-            }
-            
             if let compoundHighlightingNode = self.compoundHighlightingNode {
                 transition.updateAlpha(layer: compoundHighlightingNode.layer, alpha: self.authorNode.alpha)
             }
@@ -2248,7 +2512,8 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
     }
 
     private func updateSeparatorAlpha(transition: ContainedViewLayoutTransition, inlineNavigationProgress: CGFloat? = nil) {
-        let revealSeparatorAlpha: CGFloat = (self.isRevealOptionsActive || self.isNextRevealOptionsActive || self.nextHasActiveRevealControls) ? 0.0 : 1.0
+        let nextSeparatorAlpha: CGFloat = self.isNextRevealOptionsActive ? self.nextRevealOptionsSeparatorAlpha : (self.nextHasActiveRevealControls ? 0.0 : 1.0)
+        let revealSeparatorAlpha = min(self.revealOptionsSeparatorAlpha, nextSeparatorAlpha)
         if let inlineNavigationProgress = inlineNavigationProgress ?? self.item?.interaction.inlineNavigationLocation?.progress {
             transition.updateAlpha(node: self.separatorNode, alpha: (1.0 - inlineNavigationProgress) * revealSeparatorAlpha)
         } else {
@@ -2294,14 +2559,8 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
         let currentChatListQuoteSearchResult = self.cachedChatListQuoteSearchResult
         let currentCustomTextEntities = self.cachedCustomTextEntities
         
-        
-        // MARK: Swiftgram
-        let sgCompactChatList = SGSimpleSettings.shared.compactChatList
-        let sgCompactMessagePreview = SGCompactMessagePreviewLayout.isEnabled()
-        let sgAvatarScaleDivisor: CGFloat = SGCompactMessagePreviewLayout.avatarScaleDivisor(compactChatList: sgCompactChatList, compactMessagePreview: sgCompactMessagePreview)
-        
-        return { item, params, first, last, firstWithHeader, nextIsPinned, nextHasActiveRevealControls in
-            let titleFont = Font.medium(floor(item.presentationData.fontSize.itemListBaseFontSize * 16.0 / 17.0))
+        return { [weak self] item, params, first, last, firstWithHeader, nextIsPinned, nextHasActiveRevealControls in
+            let titleFont = Font.semibold(floor(item.presentationData.fontSize.itemListBaseFontSize * 16.0 / 17.0))
             let textFont = Font.regular(floor(item.presentationData.fontSize.itemListBaseFontSize * 15.0 / 17.0))
             let italicTextFont = Font.italic(floor(item.presentationData.fontSize.itemListBaseFontSize * 15.0 / 17.0))
             let dateFont = Font.regular(floor(item.presentationData.fontSize.itemListBaseFontSize * 14.0 / 17.0))
@@ -2362,7 +2621,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                     let peerValue = peerData.peer
                     if case .community = peerValue.peer {
                         isCommunity = true
-                    } else if !item.hideCommunityAvatarBadge, peerValue.peer?.containerPeerId != nil {
+                    } else if !item.hideCommunityAvatarBadge, !NagramSettings.shared.disableCommunityChatGrouping, peerValue.peer?.containerPeerId != nil { // MARK: NAGRAM — 拆分显示时隐藏 Community 展开徽标
                         displayCommunityAvatarBadge = true
                     }
                     let threadInfoValue = peerData.threadInfo
@@ -2569,24 +2828,31 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
             }
             
             let enableChatListPhotos = true
-            // MARK: Swiftgram
+            
             // if changed, adjust setupItem accordingly
-            var avatarDiameter = min(60.0, floor(item.presentationData.fontSize.baseDisplaySize * 60.0 / 17.0)) / sgAvatarScaleDivisor
+            var avatarDiameter = min(60.0, floor(item.presentationData.fontSize.baseDisplaySize * 60.0 / 17.0))
+            let nagramCompactChatList = NagramSettings.shared.chatListCompact // MARK: NAGRAM
+            if nagramCompactChatList {
+                avatarDiameter = floor(avatarDiameter / 1.5)
+            }
             let avatarLeftEdgeInset: CGFloat = item.useCommunityViewLayout ? 10.0 : 16.0
             let avatarLeftInset: CGFloat
             
             if case let .peer(peerData) = item.content, let customMessageListData = peerData.customMessageListData, customMessageListData.commandPrefix != nil {
                 avatarDiameter = 40.0
                 avatarLeftInset = 17.0 + avatarDiameter
+            } else if item.isSideListCompactPeerRow {
+                avatarDiameter = ChatListItem.sideListInlineAvatarDiameter
+                avatarLeftInset = ChatListItem.sideListContentInset
             } else if item.useCommunityViewLayout {
                 avatarLeftInset = avatarLeftEdgeInset + 8.0 + avatarDiameter
             } else {
                 if item.interaction.isInlineMode {
-                    avatarLeftInset = 12.0
+                    avatarLeftInset = item.interaction.isSideListMode ? ChatListItem.sideListContentInset : 12.0
                 } else if !useChatListLayout {
                     avatarLeftInset = 50.0
                 } else {
-                    avatarLeftInset = 24.0 + avatarDiameter
+                    avatarLeftInset = (nagramCompactChatList ? 18.0 : 24.0) + avatarDiameter // MARK: NAGRAM
                 }
             }
             
@@ -2604,12 +2870,17 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
             }
             
             let contentData: ContentData
+            let nagramHideSavedMessagePreview: Bool // MARK: NAGRAM
+            if case let .chat(itemPeer) = contentPeer, case .chatList = item.chatListLocation {
+                nagramHideSavedMessagePreview = NagramSettings.shared.hideSavedAndArchivedMessagesInList && itemPeer.peerId == item.context.account.peerId
+            } else {
+                nagramHideSavedMessagePreview = false
+            }
             
             var hideAuthor = false
             switch contentPeer {
                 case let .chat(itemPeer):
                     var (peer, initialHideAuthor, messageText, messageEntities, spoilers, customEmojiRanges, richTextPreview) = chatListItemStrings(strings: item.presentationData.strings, nameDisplayOrder: item.presentationData.nameDisplayOrder, dateTimeFormat: item.presentationData.dateTimeFormat, contentSettings: item.context.currentContentSettings.with { $0 }, messages: messages, chatPeer: itemPeer, accountPeerId: item.context.account.peerId, enableMediaEmoji: !enableChatListPhotos, isPeerGroup: isPeerGroup)
-                    
                     if case let .psa(_, maybePsaText) = promoInfo, let psaText = maybePsaText {
                         initialHideAuthor = true
                         messageText = psaText
@@ -2637,6 +2908,14 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                     default:
                         break
                     }
+                    if nagramHideSavedMessagePreview { // MARK: NAGRAM — 收藏夹列表仅显示固定占位文案。
+                        initialHideAuthor = true
+                        messageText = ngI18n("Nagram.MessagePlaceholderInSaved", item.presentationData.strings.baseLanguageCode)
+                        messageEntities = []
+                        spoilers = nil
+                        customEmojiRanges = nil
+                        richTextPreview = nil
+                    }
                     
                     contentData = .chat(itemPeer: itemPeer, threadInfo: threadInfo, peer: peer, hideAuthor: hideAuthor, messageText: messageText, messageEntities: messageEntities, spoilers: spoilers, customEmojiRanges: customEmojiRanges, richTextPreview: richTextPreview)
                     hideAuthor = initialHideAuthor
@@ -2644,18 +2923,27 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                     contentData = .group(peers: groupPeers)
                     hideAuthor = true
             }
-            // MARK: Swiftgram
-            let sgInlineAuthorPrefix = sgCompactMessagePreview && !hideAuthor
-            if sgCompactChatList || sgCompactMessagePreview { hideAuthor = true };
+            
             var attributedText: NSAttributedString
             var hasDraft = false
+            /// What VoiceOver reads in place of the last message while the row shows a draft.
+            var accessibilityDraftText: String?
             
             var inlineAuthorPrefix: String?
             var useInlineAuthorPrefix = false
             if case .groupReference = item.content {
                 useInlineAuthorPrefix = true
             }
-            if !itemTags.isEmpty {
+            let nagramTwoLineMessagePreview = NagramSettings.shared.chatListMessagePreviewStyleMode == .two // MARK: NAGRAM
+            if nagramTwoLineMessagePreview && !hideAuthor {
+                useInlineAuthorPrefix = true
+                hideAuthor = true
+            }
+            if nagramTwoLineMessagePreview { // MARK: NAGRAM
+                forumTopicData = nil
+                topForumTopicItems = []
+            }
+            if !itemTags.isEmpty && !nagramTwoLineMessagePreview { // MARK: NAGRAM
                 forumTopicData = nil
                 topForumTopicItems = []
                 
@@ -2674,15 +2962,45 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                     }
                 }
             }
-            // MARK: Swiftgram
-            if sgCompactChatList || sgInlineAuthorPrefix { useInlineAuthorPrefix = true };
-            if useInlineAuthorPrefix {
+            
+            // The side list's topic rows name the author before the preview, as in the design, not on a line above.
+            var sideListInlineAuthor = false
+            if item.interaction.isSideListMode, case let .chat(_, threadInfo, _, _, _, _, _, _, _) = contentData, threadInfo != nil {
+                sideListInlineAuthor = true
+                useInlineAuthorPrefix = true
+            }
+            
+            // The side list's "All Messages" row names the sub-chat its latest message is in, inline.
+            if case let .peer(peerData) = item.content, peerData.isSideListAllThreadsItem, let message = messages.last, let threadId = message.threadId {
+                let threadPeerId = EnginePeer.Id(threadId)
+                if threadPeerId == item.context.account.peerId {
+                    inlineAuthorPrefix = item.presentationData.strings.DialogList_MyNotes
+                } else if let threadPeer = message.peers[threadPeerId] {
+                    inlineAuthorPrefix = EnginePeer(threadPeer).compactDisplayTitle
+                }
+            } else if useInlineAuthorPrefix {
                 if case let .user(author) = messages.last?.author {
                     if author.id == item.context.account.peerId {
                         inlineAuthorPrefix = item.presentationData.strings.DialogList_You
                     } else if messages.last?.id.peerId.namespace != Namespaces.Peer.CloudUser && messages.last?.id.peerId.namespace != Namespaces.Peer.SecretChat {
                         inlineAuthorPrefix = EnginePeer.user(author).compactDisplayTitle
                     }
+                } else if nagramTwoLineMessagePreview, let message = messages.last, let author = message.author, author.id != message.id.peerId { // MARK: NAGRAM — 以频道身份发言的作者
+                    inlineAuthorPrefix = author.compactDisplayTitle
+                }
+            }
+            if nagramTwoLineMessagePreview, case let .peer(peerData) = item.content, let message = messages.last, let sourcePeer = communitySourcePeer(peerData: peerData, message: message) { // MARK: NAGRAM — 聚合会话两行布局内联来源会话
+                let sourceTitle = sourcePeer.displayTitle(strings: item.presentationData.strings, displayOrder: item.presentationData.nameDisplayOrder)
+                if !sourceTitle.isEmpty {
+                    inlineAuthorPrefix = sourceTitle
+                }
+            }
+            
+            var communitySource: (peer: EnginePeer, title: String, placement: ChatListCommunitySourcePlacement)?
+            if !nagramTwoLineMessagePreview, case let .peer(peerData) = item.content, let message = messages.last, let source = chatListCommunitySource(chatPeer: peerData.peer, message: message, hasTags: !itemTags.isEmpty) { // MARK: NAGRAM — 两行布局由 inlineAuthorPrefix 显示来源
+                let sourceTitle = source.peer.displayTitle(strings: item.presentationData.strings, displayOrder: item.presentationData.nameDisplayOrder)
+                if !sourceTitle.isEmpty {
+                    communitySource = (source.peer, sourceTitle, source.placement)
                 }
             }
             
@@ -2737,7 +3055,8 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
 
                     var peerText: String?
                     if case .savedMessagesChats = item.chatListLocation {
-                        if let message = messages.last, let forwardInfo = message.forwardInfo, let author = forwardInfo.author {
+                        // Compact side-list rows show no author line, as in the design.
+                        if !item.isSideListCompactPeerRow, let message = messages.last, let forwardInfo = message.forwardInfo, let author = forwardInfo.author {
                             if author.id != itemPeer.chatMainPeer?.id {
                                 peerText = EnginePeer(author).displayTitle(strings: item.presentationData.strings, displayOrder: item.presentationData.nameDisplayOrder)
                             }
@@ -2786,6 +3105,11 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                             ignoreForwardedIcon = true
                         }
                     }
+                    if nagramHideSavedMessagePreview { // MARK: NAGRAM — 不泄露收藏夹来源作者或媒体类型。
+                        peerText = nil
+                        authorIsCurrentChat = true
+                        ignoreForwardedIcon = true
+                    }
                 
                     if let _ = peerText, case let .channel(channel) = itemPeer.chatMainPeer, channel.isForumOrMonoForum, threadInfo == nil {
                         if let forumTopicData {
@@ -2800,7 +3124,10 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                     
                     let messageText: String
                     let foldedRichTextPreview: NSAttributedString?
-                    if let currentChatListText = currentChatListText, currentChatListText.0 == text {
+                    if let richTextPreview {
+                        messageText = richTextPreview.string
+                        chatListText = nil
+                    } else if let currentChatListText = currentChatListText, currentChatListText.0 == text {
                         messageText = currentChatListText.1
                         chatListText = currentChatListText
                     } else {
@@ -2814,27 +3141,36 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                         chatListText = (text, messageText)
                     }
                     if let richTextPreview {
-                        let foldedPreview = foldLineBreaks(richTextPreview)
-                        foldedRichTextPreview = foldedPreview.string == messageText ? foldedPreview : nil
+                        foldedRichTextPreview = richTextPreview
                     } else {
                         foldedRichTextPreview = nil
                     }
                 
                     if inlineAuthorPrefix == nil, let mediaDraftContentType {
                         hasDraft = true
-                        authorAttributedString = NSAttributedString(string: item.presentationData.strings.DialogList_Draft, font: textFont, textColor: theme.messageDraftTextColor)
-                        
+                        let mediaTitle: String
                         switch mediaDraftContentType {
                         case .audio:
-                            attributedText = NSAttributedString(string: item.presentationData.strings.Message_Audio, font: textFont, textColor: theme.messageTextColor)
+                            mediaTitle = item.presentationData.strings.Message_Audio
                         case .video:
-                            attributedText = NSAttributedString(string: item.presentationData.strings.Message_VideoMessage, font: textFont, textColor: theme.messageTextColor)
+                            mediaTitle = item.presentationData.strings.Message_VideoMessage
                         }
+                        if nagramTwoLineMessagePreview { // MARK: NAGRAM
+                            let draftText = NSMutableAttributedString()
+                            draftText.append(NSAttributedString(string: item.presentationData.strings.DialogList_Draft + ": ", font: textFont, textColor: theme.messageDraftTextColor))
+                            draftText.append(NSAttributedString(string: mediaTitle, font: textFont, textColor: theme.messageTextColor))
+                            attributedText = draftText
+                        } else {
+                            authorAttributedString = NSAttributedString(string: item.presentationData.strings.DialogList_Draft, font: textFont, textColor: theme.messageDraftTextColor)
+                            attributedText = NSAttributedString(string: mediaTitle, font: textFont, textColor: theme.messageTextColor)
+                        }
+                        accessibilityDraftText = "\(item.presentationData.strings.DialogList_Draft)\n\(attributedText.string)"
                     } else if inlineAuthorPrefix == nil, let draftState = draftState {
                         hasDraft = true
+                        accessibilityDraftText = "\(item.presentationData.strings.DialogList_Draft)\n\(draftState.text)"
                         let draftText = stringWithAppliedEntities(draftState.text, entities: draftState.entities, baseColor: theme.messageTextColor, linkColor: theme.messageTextColor, baseFont: textFont, linkFont: textFont, boldFont: textFont, italicFont: textFont, boldItalicFont: textFont, fixedFont: textFont, blockQuoteFont: textFont, message: nil)
                         
-                        if !itemTags.isEmpty {
+                        if !itemTags.isEmpty || nagramTwoLineMessagePreview { // MARK: NAGRAM
                             let tempAttributedText = foldLineBreaks(draftText)
                             let attributedTextWithDraft = NSMutableAttributedString()
                             attributedTextWithDraft.append(NSAttributedString(string: item.presentationData.strings.DialogList_Draft + ": ", font: textFont, textColor: theme.messageDraftTextColor))
@@ -2852,16 +3188,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                             authorAttributedString = NSAttributedString(string: peerText, font: textFont, textColor: theme.authorNameColor)
                         }
                                        
-                        var entities = entities.filter { entity in
-                            switch entity.type {
-                            case .Spoiler, .CustomEmoji, .FormattedDate:
-                                return true
-                            case .Strikethrough, .Underline, .Italic, .Bold:
-                                return true
-                            default:
-                                return false
-                            }
-                        }
+                        var entities = chatListPreviewTextEntities(entities)
                         if let _ = message.media.first(where: { $0 is TelegramMediaPoll }) {
                             entities = []
                         }
@@ -2888,9 +3215,15 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                             entities.append(contentsOf: customTextEntities.textEntities)
                         }
                         
-                        let messageString: NSAttributedString
-                        if !messageText.isEmpty && entities.count > 0 {
-                            let appliedString = stringWithAppliedEntities(messageText, entities: entities, strings: item.presentationData.strings, dateTimeFormat: item.presentationData.dateTimeFormat, baseColor: theme.messageTextColor, linkColor: theme.messageTextColor, baseFont: textFont, linkFont: textFont, boldFont: textFont, italicFont: italicTextFont, boldItalicFont: textFont, fixedFont: textFont, blockQuoteFont: textFont, underlineLinks: false, message: message._asMessage())
+                        var messageString: NSAttributedString
+                        if let foldedRichTextPreview {
+                            let spoilerRanges = (customTextEntities?.textEntities ?? []).compactMap { entity -> NSRange? in
+                                guard case .Spoiler = entity.type else { return nil }
+                                return NSRange(location: entity.range.lowerBound, length: entity.range.count)
+                            }
+                            messageString = chatListRichTextPreview(foldedRichTextPreview, font: textFont, italicFont: italicTextFont, textColor: theme.messageTextColor, additionalSpoilers: spoilerRanges)
+                        } else if !messageText.isEmpty && entities.count > 0 {
+                            let appliedString = chatListPreviewAttributedString(messageText, entities: entities, strings: item.presentationData.strings, dateTimeFormat: item.presentationData.dateTimeFormat, font: textFont, italicFont: italicTextFont, textColor: theme.messageTextColor, message: message._asMessage())
                             messageString = foldLineBreaks(appliedString)
                         } else if spoilers != nil || customEmojiRanges != nil {
                             let mutableString = NSMutableAttributedString(string: messageText, font: textFont, textColor: theme.messageTextColor)
@@ -2917,19 +3250,33 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                                 }
                             }
                             messageString = mutableString
-                        } else if let foldedRichTextPreview {
-                            let mutableString = NSMutableAttributedString(attributedString: foldedRichTextPreview)
-                            mutableString.addAttributes([
-                                .font: textFont,
-                                .foregroundColor: theme.messageTextColor
-                            ], range: NSRange(location: 0, length: mutableString.length))
-                            messageString = mutableString
                         } else {
                             messageString = NSAttributedString(string: messageText, font: textFont, textColor: theme.messageTextColor)
                         }
-                        if let inlineAuthorPrefix = inlineAuthorPrefix {
-                            composedString = NSMutableAttributedString()
-                            composedString.append(NSAttributedString(string: "\(inlineAuthorPrefix): ", font: textFont, textColor: theme.titleColor))
+                        // MARK: NAGRAM — Telegram masks sign-in codes separately in these two chats.
+                        if !message.id.peerId.isTelegramNotifications && !message.id.peerId.isVerificationCodes {
+                            messageString = nagramRevealingSpoilers(messageString)
+                        }
+                        var previewPrefix: NSAttributedString?
+                        if let inlineAuthorPrefix {
+                            previewPrefix = NSAttributedString(string: "\(inlineAuthorPrefix): ", font: textFont, textColor: theme.titleColor)
+                        } else if sideListInlineAuthor, !hideAuthor, !authorIsCurrentChat, let peerText {
+                            // An author that is not a user (a channel posting in the group) keeps its name too.
+                            previewPrefix = NSAttributedString(string: "\(peerText): ", font: textFont, textColor: theme.titleColor)
+                        }
+                        if let communitySource, case .previewPrefix = communitySource.placement {
+                            let communityPrefix = NSMutableAttributedString()
+                            let authorTitle = (hideAuthor || authorIsCurrentChat) ? nil : peerText
+                            if let author = chatListCommunityPreviewAuthor(authorTitle: authorTitle, authorId: message.author?.id, sourcePeerId: communitySource.peer.id) {
+                                communityPrefix.append(NSAttributedString(string: author, font: textFont, textColor: theme.titleColor))
+                                // The author line draws this arrow as an image, tinted like this.
+                                communityPrefix.append(NSAttributedString(string: " \u{203A} ", font: textFont, textColor: theme.messageTextColor))
+                            }
+                            communityPrefix.append(NSAttributedString(string: "\(communitySource.title): ", font: textFont, textColor: theme.titleColor))
+                            previewPrefix = communityPrefix
+                        }
+                        if let previewPrefix {
+                            composedString = NSMutableAttributedString(attributedString: previewPrefix)
                             composedString.append(messageString)
                         } else {
                             composedString = NSMutableAttributedString(attributedString: messageString)
@@ -3088,7 +3435,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                             }
                         }
                 
-                        var displayMediaPreviews = true
+                        var displayMediaPreviews = !nagramHideSavedMessagePreview // MARK: NAGRAM
                         if message._asMessage().containsSecretMedia {
                             displayMediaPreviews = false
                         } else if let _ = message.peers[message.id.peerId] as? TelegramSecretChat {
@@ -3161,13 +3508,13 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                                         if let image = content.image, let type = content.type, imageTypes.contains(type) {
                                             if let _ = largestImageRepresentation(image.representations) {
                                                 let fitSize = contentImageSize
-                                                contentImageSpecs.append(ContentImageSpec(message: message, media: .image(image), size: fitSize))
+                                                contentImageSpecs.append(ContentImageSpec(message: message, media: .image(image), size: fitSize, sensitiveMediaSurface: content.sensitiveMediaPreviewSurface)) // MARK: NAGRAM
                                             }
                                             break inner
                                         } else if let file = content.file {
                                             if file.isVideo, !file.isInstantVideo, let _ = file.dimensions {
                                                 let fitSize = contentImageSize
-                                                contentImageSpecs.append(ContentImageSpec(message: message, media: .file(file), size: fitSize))
+                                                contentImageSpecs.append(ContentImageSpec(message: message, media: .file(file), size: fitSize, sensitiveMediaSurface: content.sensitiveMediaPreviewSurface)) // MARK: NAGRAM
                                             }
                                             break inner
                                         }
@@ -3178,13 +3525,13 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                                         if let image = storyItem.media as? TelegramMediaImage {
                                             if let _ = largestImageRepresentation(image.representations) {
                                                 let fitSize = contentImageSize
-                                                contentImageSpecs.append(ContentImageSpec(message: message, media: .image(image), size: fitSize))
+                                                contentImageSpecs.append(ContentImageSpec(message: message, media: .image(image), size: fitSize, sensitiveMediaSurface: .story)) // MARK: NAGRAM
                                             }
                                             break inner
                                         } else if let file = storyItem.media as? TelegramMediaFile {
                                             if file.isVideo, !file.isInstantVideo, let _ = file.dimensions {
                                                 let fitSize = contentImageSize
-                                                contentImageSpecs.append(ContentImageSpec(message: message, media: .file(file), size: fitSize))
+                                                contentImageSpecs.append(ContentImageSpec(message: message, media: .file(file), size: fitSize, sensitiveMediaSurface: .story)) // MARK: NAGRAM
                                             }
                                             break inner
                                         }
@@ -3212,6 +3559,10 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                         }
                     }
                 case let .group(peers):
+                    if NagramSettings.shared.hideSavedAndArchivedMessagesInList { // MARK: NAGRAM — 归档入口仅显示固定占位文案。
+                        attributedText = NSAttributedString(string: ngI18n("Nagram.MessagePlaceholderInArchived", item.presentationData.strings.baseLanguageCode), font: textFont, textColor: theme.messageTextColor)
+                        break
+                    }
                     let textString = NSMutableAttributedString(string: "")
                     var isFirst = true
                     for peer in peers {
@@ -3227,7 +3578,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                             }
                         }
                     }
-                    if textString.length == 0, case let .groupReference(data) = item.content, let storyState = data.storyState, storyState.stats.totalCount != 0 {
+                    if textString.length == 0, !item.nagramHidesAvatarStories, case let .groupReference(data) = item.content, let storyState = data.storyState, storyState.stats.totalCount != 0 { // MARK: NAGRAM — 归档隐藏头像动态时不残留动态计数
                         let storyText: String = item.presentationData.strings.ChatList_ArchiveStoryCount(Int32(storyState.stats.totalCount))
                         textString.append(NSAttributedString(string: storyText, font: textFont, textColor: theme.messageTextColor))
                     }
@@ -3304,11 +3655,13 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
             
             switch contentData {
                 case let .chat(itemPeer, threadInfo, _, _, _, _, _, _, _):
-                    if case let .peer(peerData) = item.content, let customMessageListData = peerData.customMessageListData {
+                    if case let .peer(peerData) = item.content, peerData.isSideListAllThreadsItem {
+                        titleAttributedString = NSAttributedString(string: item.presentationData.strings.Chat_SideList_AllMessages, font: titleFont, textColor: theme.titleColor)
+                    } else if case let .peer(peerData) = item.content, let customMessageListData = peerData.customMessageListData {
                         if customMessageListData.commandPrefix != nil {
                             titleAttributedString = nil
                         } else {
-                            if let displayTitle = itemPeer.chatOrMonoforumMainPeer?.displayTitle(strings: item.presentationData.strings, displayOrder: item.presentationData.nameDisplayOrder) {
+                            if let displayTitle = item.nagramPeerRemark ?? itemPeer.chatOrMonoforumMainPeer?.displayTitle(strings: item.presentationData.strings, displayOrder: item.presentationData.nameDisplayOrder) { // MARK: NAGRAM
                                 let textColor: UIColor
                                 if case let .chatList(index) = item.index, index.messageIndex.id.peerId.namespace == Namespaces.Peer.SecretChat {
                                     textColor = theme.secretTitleColor
@@ -3338,7 +3691,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                          titleAttributedString = NSAttributedString(string: item.presentationData.strings.DialogList_Replies, font: titleFont, textColor: theme.titleColor)
                     } else if let id = itemPeer.chatMainPeer?.id, id.isAnonymousSavedMessages {
                         titleAttributedString = NSAttributedString(string: item.presentationData.strings.ChatList_AuthorHidden, font: titleFont, textColor: theme.titleColor)
-                    } else if let displayTitle = itemPeer.chatOrMonoforumMainPeer?.displayTitle(strings: item.presentationData.strings, displayOrder: item.presentationData.nameDisplayOrder) {
+                    } else if let displayTitle = item.nagramPeerRemark ?? itemPeer.chatOrMonoforumMainPeer?.displayTitle(strings: item.presentationData.strings, displayOrder: item.presentationData.nameDisplayOrder) { // MARK: NAGRAM
                         let textColor: UIColor
                         if case let .chatList(index) = item.index, index.messageIndex.id.peerId.namespace == Namespaces.Peer.SecretChat {
                             textColor = theme.secretTitleColor
@@ -3467,7 +3820,26 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
             }
 
             if !isPeerGroup {
-                if hasUnseenMentions {
+                let hasUnreadIncomingGramTransfer = messages.last.map { message in
+                    guard let combinedReadState, combinedReadState.count > 0, !combinedReadState.isIncomingMessageIndexRead(message.index) else {
+                        return false
+                    }
+                    return message.effectivelyIncoming(account.peerId) && message.media.contains(where: { media in
+                        if let media = media as? TelegramMediaAction, case .gramTransfer = media.action {
+                            return true
+                        }
+                        return false
+                    })
+                } ?? false
+                if hasUnreadIncomingGramTransfer {
+                    currentMentionBadgeImage = PresentationResourcesChatList.badgeBackgroundGram(item.presentationData.theme, diameter: badgeDiameter, inactive: isRemovedFromTotalUnreadCount)
+                    mentionBadgeContent = .mention
+                    if unreadCount.count == 1 {
+                        badgeContent = .none
+                        currentBadgeBackgroundImage = nil
+                        currentAvatarBadgeBackgroundImage = nil
+                    }
+                } else if hasUnseenMentions {
                     if case .chatList(.archive) = item.chatListLocation {
                         currentMentionBadgeImage = PresentationResourcesChatList.badgeBackgroundInactiveMention(item.presentationData.theme, diameter: badgeDiameter)
                     } else {
@@ -3618,28 +3990,34 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                     }
                 }
             }
+            if case let .peer(peerData) = item.content, peerData.isSideListAllThreadsItem {
+                // "All Messages" is not the peer's own title: no status or verification marks.
+                currentCredibilityIconContent = nil
+                currentVerifiedIconContent = nil
+                currentStatusIconContent = nil
+            }
             if let currentSecretIconImage = currentSecretIconImage {
                 titleIconsWidth += currentSecretIconImage.size.width + 2.0
             }
             
             var titleLeftOffset: CGFloat = 0.0
             if let currentVerifiedIconContent {
-                if titleLeftOffset.isZero, case .animation = currentVerifiedIconContent {
+                if case .animation = currentVerifiedIconContent {
                     titleLeftOffset += 19.0
-                }
-                
-                if titleIconsWidth.isZero {
-                    titleIconsWidth += 4.0
                 } else {
-                    titleIconsWidth += 2.0
-                }
-                switch currentVerifiedIconContent {
-                case let .text(_, string):
-                    let textString = NSAttributedString(string: string, font: Font.bold(10.0), textColor: .black, paragraphAlignment: .center)
-                    let stringRect = textString.boundingRect(with: CGSize(width: 100.0, height: 16.0), options: .usesLineFragmentOrigin, context: nil)
-                    titleIconsWidth += floor(stringRect.width) + 11.0
-                default:
-                    titleIconsWidth += 8.0
+                    if titleIconsWidth.isZero {
+                        titleIconsWidth += 4.0
+                    } else {
+                        titleIconsWidth += 2.0
+                    }
+                    switch currentVerifiedIconContent {
+                    case let .text(_, string):
+                        let textString = NSAttributedString(string: string, font: Font.bold(10.0), textColor: .black, paragraphAlignment: .center)
+                        let stringRect = textString.boundingRect(with: CGSize(width: 100.0, height: 16.0), options: .usesLineFragmentOrigin, context: nil)
+                        titleIconsWidth += floor(stringRect.width) + 11.0
+                    default:
+                        titleIconsWidth += 8.0
+                    }
                 }
             }
             
@@ -3671,13 +4049,13 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                     let stringRect = textString.boundingRect(with: CGSize(width: 100.0, height: 16.0), options: .usesLineFragmentOrigin, context: nil)
                     titleIconsWidth += floor(stringRect.width) + 11.0
                 default:
-                    titleIconsWidth += 8.0
+                    titleIconsWidth += 16.0
                 }
             }
             
             let layoutOffset: CGFloat = 0.0
             
-            let rawContentWidth = params.width - leftInset - params.rightInset - 18.0 - editingOffset
+            let rawContentWidth = params.width - leftInset - params.rightInset - 18.0 - editingOffset - (item.interaction.isSideListMode ? ChatListItem.sideListContentInset - 12.0 : 0.0)
             
             let (dateLayout, dateApply) = dateLayout(TextNodeLayoutArguments(attributedString: dateAttributedString, backgroundColor: nil, maximumNumberOfLines: 1, truncationType: .end, constrainedSize: CGSize(width: rawContentWidth, height: CGFloat.greatestFiniteMagnitude), alignment: .natural, cutout: nil, insets: UIEdgeInsets()))
             
@@ -3686,7 +4064,8 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
             let (mentionBadgeLayout, mentionBadgeApply) = mentionBadgeLayout(CGSize(width: rawContentWidth, height: CGFloat.greatestFiniteMagnitude), badgeDiameter, badgeFont, currentMentionBadgeImage, mentionBadgeContent)
             
             var actionButtonTitleNodeLayoutAndApply: (TextNodeLayout, () -> TextNode)?
-            if !item.editing, case .none = badgeContent, case .none = mentionBadgeContent, case let .chat(itemPeer) = contentPeer, case let .user(user) = itemPeer.chatMainPeer, let botInfo = user.botInfo, botInfo.flags.contains(.hasWebApp) {
+            // The side list switches the open chat to a row; a bot's mini app button has no place there.
+            if !item.editing, !item.interaction.isSideListMode, case .none = badgeContent, case .none = mentionBadgeContent, case let .chat(itemPeer) = contentPeer, case let .user(user) = itemPeer.chatMainPeer, let botInfo = user.botInfo, botInfo.flags.contains(.hasWebApp) {
                 actionButtonTitleNodeLayoutAndApply = makeActionButtonTitleNodeLayout(TextNodeLayoutArguments(attributedString: NSAttributedString(string: item.presentationData.strings.ChatList_InlineButtonOpenApp, font: Font.semibold(floor(item.presentationData.fontSize.itemListBaseFontSize * 15.0 / 17.0)), textColor: theme.unreadBadgeActiveTextColor), backgroundColor: nil, maximumNumberOfLines: 1, truncationType: .end, constrainedSize: CGSize(width: rawContentWidth, height: CGFloat.greatestFiniteMagnitude), alignment: .natural, cutout: nil, insets: UIEdgeInsets()))
             }
             
@@ -3720,11 +4099,11 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
             }
             badgeSize = max(badgeSize, reorderInset)
             
-            if !itemTags.isEmpty {
+            if (!itemTags.isEmpty && !nagramTwoLineMessagePreview) || (sideListInlineAuthor && !hasDraft) { // MARK: NAGRAM
                 authorAttributedString = nil
             }
             
-            var effectiveAuthorTitle = (hideAuthor && !hasDraft) ? nil : authorAttributedString
+            var effectiveAuthorTitle = (hideAuthor && (!hasDraft || nagramTwoLineMessagePreview)) ? nil : authorAttributedString // MARK: NAGRAM
             
             let isSearching = item.interaction.searchTextHighightState != nil
             
@@ -3787,12 +4166,9 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                 effectiveAuthorTitle = nil
             }
             
-            if case let .peer(peerData) = item.content, case .community = peerData.peer.peer, let message = messages.last, let sourcePeer = communitySourcePeer(peerData: peerData, message: message) {
-                let sourceTitle = sourcePeer.displayTitle(strings: item.presentationData.strings, displayOrder: item.presentationData.nameDisplayOrder)
-                if !sourceTitle.isEmpty {
-                    forumThreads.append((id: sourcePeer.id.toInt64(), threadPeer: nil, title: NSAttributedString(string: sourceTitle, font: textFont, textColor: theme.titleColor), iconId: nil, iconColor: nil))
-                    authorTopicArrowColor = theme.messageTextColor
-                }
+            if let communitySource, case .authorLine = communitySource.placement {
+                forumThreads.append((id: communitySource.peer.id.toInt64(), threadPeer: nil, title: NSAttributedString(string: communitySource.title, font: textFont, textColor: theme.titleColor), iconId: nil, iconColor: nil))
+                authorTopicArrowColor = theme.messageTextColor
             }
 
             let (authorLayout, authorApply) = authorLayout(item.context, rawContentWidth - badgeSize, item.presentationData.theme, effectiveAuthorTitle, forumThreads, authorTopicArrowColor)
@@ -3824,17 +4200,11 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
             }
             
             let textLineSpacing: CGFloat = min(0.2, item.presentationData.fontSize.itemListBaseFontSize * 0.2 / 17.0)
-            // MARK: Swiftgram
-            let sgChatListMaxLines: Int
-            if sgCompactMessagePreview {
-                sgChatListMaxLines = 1
-            } else {
-                sgChatListMaxLines = (authorAttributedString == nil && itemTags.isEmpty && forumThread == nil && topForumTopicItems.isEmpty && !sgCompactChatList) ? 2 : 1
-            }
+            let nagramChatListTextLineCount = nagramTwoLineMessagePreview ? 1 : ((authorAttributedString == nil && itemTags.isEmpty && forumThread == nil && topForumTopicItems.isEmpty) ? 2 : 1) // MARK: NAGRAM
             let (textLayout, textApply) = textLayout(TextNodeLayoutArguments(
                 attributedString: textAttributedString,
                 backgroundColor: nil,
-                maximumNumberOfLines: sgChatListMaxLines,
+                maximumNumberOfLines: nagramChatListTextLineCount,
                 truncationType: .end,
                 constrainedSize: CGSize(width: textMaxWidth, height: .greatestFiniteMagnitude),
                 alignment: .natural,
@@ -3846,10 +4216,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
             let maxTitleLines: Int
             switch item.index {
             case .forum:
-                // MARK: Swiftgram
-                if sgCompactChatList { maxTitleLines = 1 } else {
                 maxTitleLines = 2
-                }
             case .chatList:
                 maxTitleLines = 1
             }
@@ -3863,7 +4230,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                 titleAttributedString = NSAttributedString(string: " ", font: titleFont, textColor: theme.titleColor)
             }
                         
-            var titleRectWidth = rawContentWidth - dateLayout.size.width - 10.0 - statusWidth - titleIconsWidth
+            var titleRectWidth = rawContentWidth - dateLayout.size.width - 10.0 - statusWidth - titleIconsWidth - titleLeftOffset
             var titleCutout: TextNodeCutout?
             if !titleLeftCutout.isZero {
                 titleCutout = TextNodeCutout(topLeft: CGSize(width: titleLeftCutout, height: 10.0), topRight: nil, bottomRight: nil)
@@ -3901,7 +4268,8 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
             var onlineIsVoiceChat = false
             
             var isPinned = false
-            if case let .chatList(index) = item.index {
+            if case let .peer(peerData) = item.content, peerData.isSideListAllThreadsItem {
+            } else if case let .chatList(index) = item.index {
                 isPinned = index.pinningIndex != nil
             } else if case let .forum(pinnedIndex, _, _, _, _) = item.index {
                 if case .index = pinnedIndex {
@@ -3976,18 +4344,14 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                                 peerRevealOptions = [
                                     ItemListRevealOption(key: RevealOptionKey.hidePsa.rawValue, title: item.presentationData.strings.ChatList_HideAction, icon: deleteIcon, color: item.presentationData.theme.list.itemDisclosureActions.inactive.fillColor, iconColor: item.presentationData.theme.list.itemDisclosureActions.neutral1.foregroundColor, textColor: item.presentationData.theme.chatList.dateTextColor)
                                 ]
-                                // MARK: Swiftgram
-                                if SGSimpleSettings.shared.disableDeleteChatSwipeOption { peerRevealOptions.removeLast() }
                                 peerLeftRevealOptions = []
                             } else if case let .peer(peerData) = item.content, let customMessageListData = peerData.customMessageListData {
                                 peerLeftRevealOptions = []
                                 if customMessageListData.commandPrefix != nil {
                                     peerRevealOptions = [
                                         ItemListRevealOption(key: RevealOptionKey.edit.rawValue, title: item.presentationData.strings.ChatList_ItemMenuEdit, icon: .none, color: item.presentationData.theme.list.itemDisclosureActions.neutral2.fillColor, iconColor: item.presentationData.theme.list.itemDisclosureActions.neutral2.foregroundColor, textColor: item.presentationData.theme.chatList.dateTextColor),
-                                        ItemListRevealOption(key: RevealOptionKey.delete.rawValue, title: item.presentationData.strings.ChatList_ItemMenuDelete, icon: .none, color: item.presentationData.theme.list.itemDisclosureActions.destructive.fillColor, iconColor: item.presentationData.theme.list.itemDisclosureActions.destructive.foregroundColor, textColor: item.presentationData.theme.chatList.dateTextColor)
+                                        ItemListRevealOption(key: RevealOptionKey.delete.rawValue, title: item.presentationData.strings.ChatList_ItemMenuDelete, icon: .none, color: item.presentationData.theme.list.itemDisclosureActions.destructive.fillColor, iconColor: item.presentationData.theme.list.itemDisclosureActions.destructive.foregroundColor, textColor: item.presentationData.theme.chatList.dateTextColor, isDestructive: true)
                                     ]
-                                    // MARK: Swiftgram
-                                    if SGSimpleSettings.shared.disableDeleteChatSwipeOption { peerRevealOptions.removeLast() }
                                 } else {
                                     peerRevealOptions = []
                                 }
@@ -3995,7 +4359,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                                 if case let .peer(peerData) = item.content, case .community = peerData.peer.peer {
                                     peerRevealOptions = [
                                         ItemListRevealOption(key: isMuted ? RevealOptionKey.unmute.rawValue : RevealOptionKey.mute.rawValue, title: isMuted ? item.presentationData.strings.ChatList_Unmute : item.presentationData.strings.ChatList_Mute, icon: isMuted ? unmuteIcon : muteIcon, color: item.presentationData.theme.list.itemDisclosureActions.neutral2.fillColor, iconColor: item.presentationData.theme.list.itemDisclosureActions.neutral2.foregroundColor, textColor: item.presentationData.theme.chatList.dateTextColor),
-                                        ItemListRevealOption(key: RevealOptionKey.ungroup.rawValue, title: item.presentationData.strings.ChatList_Context_Ungroup, icon: ungroupCommunityIcon, color: item.presentationData.theme.list.itemDisclosureActions.destructive.fillColor, iconColor: item.presentationData.theme.list.itemDisclosureActions.destructive.foregroundColor, textColor: item.presentationData.theme.chatList.dateTextColor)
+                                        ItemListRevealOption(key: RevealOptionKey.ungroup.rawValue, title: item.presentationData.strings.ChatList_Context_Ungroup, icon: ungroupCommunityIcon, color: item.presentationData.theme.list.itemDisclosureActions.destructive.fillColor, iconColor: item.presentationData.theme.list.itemDisclosureActions.destructive.foregroundColor, textColor: item.presentationData.theme.chatList.dateTextColor, isDestructive: true)
                                     ]
                                 } else {
                                     peerRevealOptions = revealOptions(strings: item.presentationData.strings, theme: item.presentationData.theme, isPinned: isPinned, isMuted: !isAccountPeer ? isMuted : nil, location: item.chatListLocation, peerId: renderedPeer.peerId, accountPeerId: item.context.account.peerId, canDelete: true, isEditing: item.editing, filterData: item.filterData)
@@ -4031,9 +4395,9 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                                 peerRevealOptions.append(ItemListRevealOption(key: isMuted ? RevealOptionKey.unmute.rawValue : RevealOptionKey.mute.rawValue, title: isMuted ? item.presentationData.strings.ChatList_Unmute : item.presentationData.strings.ChatList_Mute, icon: isMuted ? unmuteIcon : muteIcon, color: item.presentationData.theme.list.itemDisclosureActions.neutral2.fillColor, iconColor: item.presentationData.theme.list.itemDisclosureActions.neutral2.foregroundColor, textColor: item.presentationData.theme.chatList.dateTextColor))
                             }
                             if actions.contains(.delete) {
-                                peerRevealOptions.append(ItemListRevealOption(key: RevealOptionKey.delete.rawValue, title: item.presentationData.strings.Common_Delete, icon: deleteIcon, color: item.presentationData.theme.list.itemDisclosureActions.destructive.fillColor, iconColor: item.presentationData.theme.list.itemDisclosureActions.destructive.foregroundColor, textColor: item.presentationData.theme.chatList.dateTextColor))
+                                peerRevealOptions.append(ItemListRevealOption(key: RevealOptionKey.delete.rawValue, title: item.presentationData.strings.Common_Delete, icon: deleteIcon, color: item.presentationData.theme.list.itemDisclosureActions.destructive.fillColor, iconColor: item.presentationData.theme.list.itemDisclosureActions.destructive.foregroundColor, textColor: item.presentationData.theme.chatList.dateTextColor, isDestructive: true))
                             } else if actions.contains(.remove) {
-                                peerRevealOptions.append(ItemListRevealOption(key: RevealOptionKey.delete.rawValue, title: item.presentationData.strings.ChatList_Remove, icon: deleteIcon, color: item.presentationData.theme.list.itemDisclosureActions.destructive.fillColor, iconColor: item.presentationData.theme.list.itemDisclosureActions.destructive.foregroundColor, textColor: item.presentationData.theme.chatList.dateTextColor))
+                                peerRevealOptions.append(ItemListRevealOption(key: RevealOptionKey.delete.rawValue, title: item.presentationData.strings.ChatList_Remove, icon: deleteIcon, color: item.presentationData.theme.list.itemDisclosureActions.destructive.fillColor, iconColor: item.presentationData.theme.list.itemDisclosureActions.destructive.foregroundColor, textColor: item.presentationData.theme.chatList.dateTextColor, isDestructive: true))
                             }
                         }
                     } else {
@@ -4049,16 +4413,11 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                 peerRevealOptions = []
                 peerLeftRevealOptions = []
             }
-            // MARK: Swiftgram
-            if sgCompactChatList {
-                peerRevealOptions = peerRevealOptions.map { option in
-                    ItemListRevealOption(key: option.key, title: option.title, icon: .none, color: option.color, iconColor: option.iconColor, textColor: option.textColor)
-                }
-                peerLeftRevealOptions = peerLeftRevealOptions.map { option in
-                    ItemListRevealOption(key: option.key, title: option.title, icon: .none, color: option.color, iconColor: option.iconColor, textColor: option.textColor)
-                }
+            let allowsQuickActions = NagramSettings.shared.chatListSwipeActionMode.allowsQuickActions // MARK: NAGRAM
+            if !allowsQuickActions {
+                peerRevealOptions = []
+                peerLeftRevealOptions = []
             }
-            //
             
             let (onlineLayout, onlineApply) = onlineLayout(online, onlineIsVoiceChat)
             var animateContent = false
@@ -4075,15 +4434,23 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
             if case let .peer(peerData) = item.content, let customMessageListData = peerData.customMessageListData, customMessageListData.commandPrefix != nil {
                 itemHeight += measureLayout.size.height * 2.0
                 itemHeight += 20.0
+            } else if item.isSideListCompactPeerRow || (item.interaction.isSideListMode && item.interaction.isInlineMode) {
+                // The side list's rows fit their preview (one or two lines), as in the design.
+                let textLineCount = CGFloat(max(1, min(2, textLayout.numberOfLines)))
+                itemHeight = titleLayout.size.height + measureLayout.size.height * textLineCount + 24.0
             } else {
                 itemHeight += titleLayout.size.height
                 itemHeight += measureLayout.size.height * 3.0
                 itemHeight += titleSpacing
                 itemHeight += authorSpacing
             }
-            // MARK: Swiftgram
-            itemHeight = itemHeight / (sgCompactChatList ? 1.5 : 1.0)
-            let rawContentRect = CGRect(origin: CGPoint(x: 2.0, y: layoutOffset + floor(item.presentationData.fontSize.itemListBaseFontSize * 8.0 / 17.0)), size: CGSize(width: rawContentWidth, height: itemHeight - 12.0 - 9.0))
+            if nagramCompactChatList { // MARK: NAGRAM
+                itemHeight = floorToScreenPixels(itemHeight / 1.5)
+            }
+                        
+            // A side-list row centers its title and preview between the paddings.
+            let sideListContentOffset: CGFloat = (item.isSideListCompactPeerRow || (item.interaction.isSideListMode && item.interaction.isInlineMode)) ? 4.0 : 0.0
+            let rawContentRect = CGRect(origin: CGPoint(x: 2.0, y: layoutOffset + floor(item.presentationData.fontSize.itemListBaseFontSize * 8.0 / 17.0) + sideListContentOffset), size: CGSize(width: rawContentWidth, height: itemHeight - 12.0 - 9.0))
             
             let insets = ChatListItemNode.insets(first: first, last: last, firstWithHeader: firstWithHeader)
             var heightOffset: CGFloat = 0.0
@@ -4092,12 +4459,14 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
             }
             let layout = ListViewItemNodeLayout(contentSize: CGSize(width: params.width, height: max(0.0, itemHeight + heightOffset)), insets: insets)
             
-            var customActions: [ChatListItemAccessibilityCustomAction] = []
+            // The swipe options VoiceOver offers as custom actions; the action objects are made in apply, only when
+            // these change.
+            var customActionOptions: [(name: String, key: Int32)] = []
             for option in peerLeftRevealOptions {
-                customActions.append(ChatListItemAccessibilityCustomAction(name: option.title, target: nil, selector: #selector(ChatListItemNode.performLocalAccessibilityCustomAction(_:)), key: option.key))
+                customActionOptions.append((option.title, option.key))
             }
             for option in peerRevealOptions {
-                customActions.append(ChatListItemAccessibilityCustomAction(name: option.title, target: nil, selector: #selector(ChatListItemNode.performLocalAccessibilityCustomAction(_:)), key: option.key))
+                customActionOptions.append((option.title, option.key))
             }
             
             return (layout, { [weak self] synchronousLoads, animated in
@@ -4237,12 +4606,15 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                     
                     let contentRect = rawContentRect.offsetBy(dx: editingOffset + leftInset + revealOffset, dy: 0.0)
                     
-                    let avatarFrame = CGRect(origin: CGPoint(x: leftInset - avatarLeftInset + editingOffset + avatarLeftEdgeInset + revealOffset, y: floor((itemHeight - avatarDiameter) / 2.0)), size: CGSize(width: avatarDiameter, height: avatarDiameter))
+                    var avatarFrame = CGRect(origin: CGPoint(x: leftInset - avatarLeftInset + editingOffset + avatarLeftEdgeInset + revealOffset, y: floor((itemHeight - avatarDiameter) / 2.0)), size: CGSize(width: avatarDiameter, height: avatarDiameter))
+                    if item.isSideListCompactPeerRow {
+                        // Inline before the title, where a topic's icon sits in the inline list.
+                        avatarFrame = CGRect(origin: CGPoint(x: contentRect.origin.x, y: contentRect.origin.y + 1.0), size: CGSize(width: avatarDiameter, height: avatarDiameter))
+                    }
                     var avatarScaleOffset: CGFloat = 0.0
                     var avatarScale: CGFloat = 1.0
                     if let inlineNavigationLocation = item.interaction.inlineNavigationLocation {
-                        // MARK: Swiftgram
-                        let targetAvatarScale: CGFloat = floor(item.presentationData.fontSize.itemListBaseFontSize * 54.0 / 17.0) / sgAvatarScaleDivisor / avatarFrame.width
+                        let targetAvatarScale: CGFloat = floor(item.presentationData.fontSize.itemListBaseFontSize * 54.0 / 17.0) / avatarFrame.width
                         avatarScale = targetAvatarScale * inlineNavigationLocation.progress + 1.0 * (1.0 - inlineNavigationLocation.progress)
                         
                         let targetAvatarScaleOffset: CGFloat = -(avatarFrame.width - avatarFrame.width * avatarScale) * 0.5
@@ -4251,7 +4623,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                     
                     transition.updateFrame(node: strongSelf.avatarContainerNode, frame: avatarFrame)
 
-                    if useChatListLayout && isCommunity && avatarContentImageSpec == nil, let shadowImage = UIImage(bundleImageName: "Components/CommunityShadow") {
+                    if useChatListLayout && isCommunity && avatarContentImageSpec == nil && !item.isSideListCompactPeerRow, let shadowImage = UIImage(bundleImageName: "Components/CommunityShadow") {
                         strongSelf.communityAvatarShadowNode.isHidden = false
                         strongSelf.communityAvatarShadowNode.image = generateTintedImage(image: shadowImage, color: theme.titleColor.withAlphaComponent(0.9))
 
@@ -4264,7 +4636,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                         strongSelf.communityAvatarShadowNode.isHidden = true
                     }
 
-                    if useChatListLayout && displayCommunityAvatarBadge && avatarContentImageSpec == nil && !item.useCommunityViewLayout {
+                    if useChatListLayout && displayCommunityAvatarBadge && avatarContentImageSpec == nil && !item.useCommunityViewLayout && !item.isSideListCompactPeerRow && !NagramSettings.shared.disableCommunityChatGrouping && (!item.nagramUsesAvatarSettings || NagramSettings.shared.communityAvatarTapActionValue != .chat) { // MARK: NAGRAM — 按当前设置决定徽标，防止旧异步布局恢复它
                         let communityAvatarBadgeBackgroundView: GlassBackgroundView
                         let communityAvatarBadgeIconView: GlassBackgroundView.ContentImageView
                         if let currentBackgroundView = strongSelf.communityAvatarBadgeBackgroundView, let currentIconView = strongSelf.communityAvatarBadgeIconView {
@@ -4295,6 +4667,24 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                         communityAvatarBadgeBackgroundView.update(size: badgeSize, cornerRadius: badgeSize.height * 0.5, isDark: item.presentationData.theme.overallDarkAppearance, tintColor: .init(kind: .panel), transition: ComponentTransition(transition))
                         transition.updateFrame(view: communityAvatarBadgeBackgroundView, frame: badgeFrame)
 
+                        // MARK: NAGRAM — 箭头独立命中，头像主体仍保留动态或普通聊天行为。
+                        if item.nagramUsesAvatarSettings && NagramSettings.shared.communityAvatarTapActionValue == .arrow {
+                            let button: UIButton
+                            if let current = strongSelf.nagramCommunityArrowButton {
+                                button = current
+                            } else {
+                                button = UIButton(type: .custom)
+                                button.addTarget(strongSelf, action: #selector(ChatListItemNode.nagramCommunityArrowPressed), for: .touchUpInside)
+                                strongSelf.avatarContainerNode.view.addSubview(button)
+                                strongSelf.nagramCommunityArrowButton = button
+                            }
+                            button.isHidden = item.editing || item.hasActiveRevealControls || item.interaction.inlineNavigationLocation != nil
+                            button.accessibilityLabel = ngI18n("Nagram.CommunityAvatarTapAction.community", item.presentationData.strings.baseLanguageCode)
+                            transition.updateFrame(view: button, frame: badgeFrame)
+                        } else {
+                            strongSelf.nagramCommunityArrowButton?.isHidden = true
+                        }
+
                         if let arrowImage = UIImage(bundleImageName: "Media Editor/DownArrow")?.withRenderingMode(.alwaysTemplate) {
                             communityAvatarBadgeIconView.image = arrowImage
                             communityAvatarBadgeIconView.tintColor = theme.titleColor
@@ -4303,6 +4693,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                         }
                     } else {
                         strongSelf.communityAvatarBadgeBackgroundView?.isHidden = true
+                        strongSelf.nagramCommunityArrowButton?.isHidden = true // MARK: NAGRAM
                     }
 
                     transition.updatePosition(node: strongSelf.avatarNode, position: avatarFrame.offsetBy(dx: -avatarFrame.minX, dy: -avatarFrame.minY).center.offsetBy(dx: avatarScaleOffset, dy: 0.0))
@@ -4650,14 +5041,19 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                     strongSelf.statusNode.fontSize = item.presentationData.fontSize.itemListBaseFontSize
                     let _ = strongSelf.statusNode.transitionToState(statusState, animated: animateContent)
                     
-                    // MARK: Swiftgram
-                    let sizeFactor = item.presentationData.fontSize.itemListBaseFontSize / 17.0
-                    let sgCompactMessagePreviewBadgeOffset = SGCompactMessagePreviewLayout.badgeOffset(sizeFactor: sizeFactor, compactMessagePreview: sgCompactMessagePreview, compactChatList: sgCompactChatList)
-
-                    let rightAccessoryVerticalOffset: CGFloat = floorToScreenPixels(-4.0 * min(1.0, item.presentationData.fontSize.itemListBaseFontSize / 17.0))
+                    let rightAccessoryVerticalOffset: CGFloat = nagramCompactChatList ? 0.0 : floorToScreenPixels(-4.0 * min(1.0, item.presentationData.fontSize.itemListBaseFontSize / 17.0)) // MARK: NAGRAM
+                    let rightAccessoryY: (CGFloat) -> CGFloat = { height in // MARK: NAGRAM
+                        var y = contentRect.maxY - height + rightAccessoryVerticalOffset
+                        if nagramCompactChatList {
+                            let minY = dateFrame.maxY + floorToScreenPixels(2.0 * min(1.0, item.presentationData.fontSize.itemListBaseFontSize / 17.0))
+                            let maxY = max(0.0, itemHeight - height - UIScreenPixel)
+                            y = min(max(y, minY), maxY)
+                        }
+                        return y
+                    }
                     var nextBadgeX: CGFloat = contentRect.maxX
                     if let _ = currentBadgeBackgroundImage {
-                        let badgeFrame = CGRect(x: nextBadgeX - badgeLayout.width, y: contentRect.maxY - badgeLayout.height + rightAccessoryVerticalOffset + (sgCompactChatList ? 13.0 / sizeFactor : 0.0) - sgCompactMessagePreviewBadgeOffset, width: badgeLayout.width, height: badgeLayout.height)
+                        let badgeFrame = CGRect(x: nextBadgeX - badgeLayout.width, y: rightAccessoryY(badgeLayout.height), width: badgeLayout.width, height: badgeLayout.height)
                         
                         transition.updateFrame(node: strongSelf.badgeNode, frame: badgeFrame)
                         nextBadgeX -= badgeLayout.width + 6.0
@@ -4667,8 +5063,9 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                             strongSelf.badgeNode.layer.shouldRasterize = true
                         }
                     }
+                    
                     if currentMentionBadgeImage != nil || currentBadgeBackgroundImage != nil {
-                        let badgeFrame = CGRect(x: nextBadgeX - mentionBadgeLayout.width, y: contentRect.maxY - mentionBadgeLayout.height + rightAccessoryVerticalOffset + (sgCompactChatList ? 13.0 / sizeFactor : 0.0) - sgCompactMessagePreviewBadgeOffset, width: mentionBadgeLayout.width, height: mentionBadgeLayout.height)
+                        let badgeFrame = CGRect(x: nextBadgeX - mentionBadgeLayout.width, y: rightAccessoryY(mentionBadgeLayout.height), width: mentionBadgeLayout.width, height: mentionBadgeLayout.height)
                         
                         transition.updateFrame(node: strongSelf.mentionBadgeNode, frame: badgeFrame)
                         nextBadgeX -= mentionBadgeLayout.width + 6.0
@@ -4684,7 +5081,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                         strongSelf.pinnedIconNode.isHidden = false
                         
                         let pinnedIconSize = currentPinnedIconImage.size
-                        let pinnedIconFrame = CGRect(x: nextBadgeX - pinnedIconSize.width, y: contentRect.maxY - pinnedIconSize.height + rightAccessoryVerticalOffset + (sgCompactChatList ? 13.0 / sizeFactor : 0.0) - sgCompactMessagePreviewBadgeOffset, width: pinnedIconSize.width, height: pinnedIconSize.height)
+                        let pinnedIconFrame = CGRect(x: nextBadgeX - pinnedIconSize.width, y: rightAccessoryY(pinnedIconSize.height), width: pinnedIconSize.width, height: pinnedIconSize.height)
                         
                         strongSelf.pinnedIconNode.frame = pinnedIconFrame
                         nextBadgeX -= pinnedIconSize.width + 6.0
@@ -4695,23 +5092,16 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                     
                     if let (actionButtonTitleNodeLayout, apply) = actionButtonTitleNodeLayoutAndApply {
                         let actionButtonSideInset = floor(item.presentationData.fontSize.itemListBaseFontSize * 12.0 / 17.0)
-                        let actionButtonTopInset = floor(item.presentationData.fontSize.itemListBaseFontSize * 5.0 / 17.0)
-                        let actionButtonBottomInset = floor(item.presentationData.fontSize.itemListBaseFontSize * 4.0 / 17.0)
+                        let actionButtonTopInset = floor(item.presentationData.fontSize.itemListBaseFontSize * (nagramCompactChatList ? 2.0 : 5.0) / 17.0) // MARK: NAGRAM
+                        let actionButtonBottomInset = floor(item.presentationData.fontSize.itemListBaseFontSize * (nagramCompactChatList ? 2.0 : 4.0) / 17.0) // MARK: NAGRAM
                         
-                        var actionButtonSize = CGSize(width: actionButtonTitleNodeLayout.size.width + actionButtonSideInset * 2.0, height: actionButtonTitleNodeLayout.size.height + actionButtonTopInset + actionButtonBottomInset)
-                        // MARK: Swiftgram
-                        let sgActionButtonScaleDivisor: CGFloat = sgCompactChatList ? 1.5 : 1.0
-                        if sgCompactChatList {
-                            let sgCompactActionButtonSideInset = floor(item.presentationData.fontSize.itemListBaseFontSize * 3.0 / 17.0)
-                            actionButtonSize.width = max(actionButtonSize.width / sgActionButtonScaleDivisor, actionButtonTitleNodeLayout.size.width + sgCompactActionButtonSideInset * 2.0)
-                        } else {
-                            actionButtonSize.width = actionButtonSize.width / sgActionButtonScaleDivisor
-                        }
-                        actionButtonSize.height = actionButtonSize.height / sgActionButtonScaleDivisor
-                        //
+                        let actionButtonSize = CGSize(width: actionButtonTitleNodeLayout.size.width + actionButtonSideInset * 2.0, height: actionButtonTitleNodeLayout.size.height + actionButtonTopInset + actionButtonBottomInset)
                         var actionButtonFrame = CGRect(x: nextBadgeX - actionButtonSize.width, y: contentRect.minY + floor((contentRect.height - actionButtonSize.height) * 0.5), width: actionButtonSize.width, height: actionButtonSize.height)
                         actionButtonFrame.origin.y = max(actionButtonFrame.origin.y, dateFrame.maxY + floor(item.presentationData.fontSize.itemListBaseFontSize * 4.0 / 17.0))
                         actionButtonFrame.origin.y += 4.0
+                        if nagramCompactChatList { // MARK: NAGRAM — Keep the Mini App button inside the compact row.
+                            actionButtonFrame.origin.y = rightAccessoryY(actionButtonSize.height)
+                        }
                         
                         let actionButtonNode: HighlightableButtonNode
                         var animateActionButtonIn = false
@@ -4750,8 +5140,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                         actionButtonNode.isUserInteractionEnabled = true
                         actionButtonNode.frame = actionButtonFrame
                         actionButtonBackgroundView.frame = CGRect(origin: CGPoint(), size: actionButtonFrame.size)
-                        let sgActionButtonTitleYOffset: CGFloat = sgCompactChatList ? floorToScreenPixels(1.0 * sizeFactor) : 0.0
-                        actionButtonTitleNode.frame = CGRect(origin: CGPoint(x: floorToScreenPixels(max(0.0, (actionButtonFrame.width - actionButtonTitleNodeLayout.size.width) * 0.5)), y: floorToScreenPixels((actionButtonFrame.height - actionButtonTitleNodeLayout.size.height) * 0.5 + sgActionButtonTitleYOffset)), size: actionButtonTitleNodeLayout.size)
+                        actionButtonTitleNode.frame = CGRect(origin: CGPoint(x: floorToScreenPixels((actionButtonFrame.width - actionButtonTitleNodeLayout.size.width) * 0.5), y: actionButtonTopInset), size: actionButtonTitleNodeLayout.size)
                         if animateActionButtonIn {
                             actionButtonNode.alpha = 0.0
                         }
@@ -4785,10 +5174,6 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                         }
                     }
                     
-                    // MARK: Swiftgram
-                    let sgCompactMessagePreviewVerticalOffset: CGFloat = SGCompactMessagePreviewLayout.textVerticalOffset(sizeFactor: sizeFactor, compactMessagePreview: sgCompactMessagePreview, compactChatList: sgCompactChatList, hasAuthorLine: !authorLayout.height.isZero)
-                    let sgCompactMessagePreviewTitleTextSpacing: CGFloat = SGCompactMessagePreviewLayout.titleTextSpacing(sizeFactor: sizeFactor, compactMessagePreview: sgCompactMessagePreview, compactChatList: sgCompactChatList, hasAuthorLine: !authorLayout.height.isZero)
-                    //
                     var titleOffset: CGFloat = titleLeftOffset
                     if let currentSecretIconImage = currentSecretIconImage {
                         let iconNode: ASImageNode
@@ -4803,7 +5188,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                             strongSelf.secretIconNode = iconNode
                         }
                         iconNode.image = currentSecretIconImage
-                        transition.updateFrame(node: iconNode, frame: CGRect(origin: CGPoint(x: contentRect.origin.x + titleLeftOffset, y: contentRect.origin.y + floor((titleLayout.size.height - currentSecretIconImage.size.height) / 2.0) + sgCompactMessagePreviewVerticalOffset), size: currentSecretIconImage.size))
+                        transition.updateFrame(node: iconNode, frame: CGRect(origin: CGPoint(x: contentRect.origin.x + titleLeftOffset, y: contentRect.origin.y + floor((titleLayout.size.height - currentSecretIconImage.size.height) / 2.0)), size: currentSecretIconImage.size))
                         titleOffset += currentSecretIconImage.size.width + 3.0
                     } else if let secretIconNode = strongSelf.secretIconNode {
                         strongSelf.secretIconNode = nil
@@ -4811,12 +5196,14 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                     }
                     
                     let contentDelta = CGPoint(x: contentRect.origin.x - (strongSelf.titleNode.frame.minX - titleOffset), y: contentRect.origin.y - (strongSelf.titleNode.frame.minY - UIScreenPixel))
-                    let titleFrame = CGRect(origin: CGPoint(x: contentRect.origin.x + titleOffset, y: contentRect.origin.y + UIScreenPixel + sgCompactMessagePreviewVerticalOffset), size: titleLayout.size)
+                    let nagramTwoLineVerticalOffset = nagramTwoLineMessagePreview && !nagramCompactChatList && authorLayout.height.isZero ? floorToScreenPixels(6.0 * item.presentationData.fontSize.itemListBaseFontSize / 17.0) : 0.0 // MARK: NAGRAM
+                    let nagramTwoLineTextSpacing = nagramTwoLineMessagePreview && !nagramCompactChatList ? floorToScreenPixels(6.0 * item.presentationData.fontSize.itemListBaseFontSize / 17.0) : 0.0 // MARK: NAGRAM
+                    let titleFrame = CGRect(origin: CGPoint(x: contentRect.origin.x + titleOffset, y: contentRect.origin.y + UIScreenPixel + nagramTwoLineVerticalOffset), size: titleLayout.size)
                     strongSelf.titleNode.frame = titleFrame
                     
-                    let authorNodeFrame = CGRect(origin: CGPoint(x: contentRect.origin.x - 1.0, y: contentRect.minY + titleLayout.size.height - 2.0 + sgCompactMessagePreviewVerticalOffset), size: authorLayout)
+                    let authorNodeFrame = CGRect(origin: CGPoint(x: contentRect.origin.x - 1.0, y: contentRect.minY + titleLayout.size.height - 2.0 + nagramTwoLineVerticalOffset + nagramTwoLineTextSpacing), size: authorLayout)
                     strongSelf.authorNode.frame = authorNodeFrame
-                    let textNodeFrame = CGRect(origin: CGPoint(x: contentRect.origin.x - 1.0, y: contentRect.minY + titleLayout.size.height - 2.0 + (authorLayout.height.isZero ? 0.0 : (authorLayout.height - 3.0)) + sgCompactMessagePreviewVerticalOffset + sgCompactMessagePreviewTitleTextSpacing), size: textLayout.size)
+                    let textNodeFrame = CGRect(origin: CGPoint(x: contentRect.origin.x - 1.0, y: contentRect.minY + titleLayout.size.height - 2.0 + (authorLayout.height.isZero ? 0.0 : (authorLayout.height - 3.0)) + nagramTwoLineVerticalOffset + nagramTwoLineTextSpacing), size: textLayout.size)
                     
                     if let topForumTopicRect, !isSearching {
                         let compoundHighlightingNode: LinkHighlightingNode
@@ -4996,13 +5383,10 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                         }
                     }
                     
-                    if !itemTags.isEmpty {
+                    if !itemTags.isEmpty && !nagramTwoLineMessagePreview { // MARK: NAGRAM
                         let sizeFactor = item.presentationData.fontSize.itemListBaseFontSize / 17.0
-                        // MARK: Swiftgram
-                        let sgCompactMessagePreviewTagListOffset = max(0.0, SGCompactMessagePreviewLayout.textBlockOffset(sizeFactor: sizeFactor, compactMessagePreview: sgCompactMessagePreview, compactChatList: sgCompactChatList, hasAuthorLine: false) - floorToScreenPixels(4.0 * sizeFactor))
-                        //
                         
-                        let itemTagListFrame = CGRect(origin: CGPoint(x: contentRect.minX, y: contentRect.minY + measureLayout.size.height * 2.0 + floorToScreenPixels(2.0 * sizeFactor) + sgCompactMessagePreviewTagListOffset), size: CGSize(width: contentRect.width, height: floorToScreenPixels(20.0 * sizeFactor)))
+                        let itemTagListFrame = CGRect(origin: CGPoint(x: contentRect.minX, y: contentRect.minY + measureLayout.size.height * 2.0 + floorToScreenPixels(2.0 * sizeFactor)), size: CGSize(width: contentRect.width, height: floorToScreenPixels(20.0 * sizeFactor)))
                         
                         var itemTagListTransition = transition
                         let itemTagList: ComponentView<Empty>
@@ -5166,11 +5550,11 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                         } else {
                             previewNodeTransition = .immediate
                             previewNodeAlphaTransition = .immediate
-                            previewNode = ChatListMediaPreviewNode(context: item.context, message: message, media: media)
+                            previewNode = ChatListMediaPreviewNode(context: item.context, media: media) // MARK: NAGRAM
                             strongSelf.mediaPreviewNodes[mediaId] = previewNode
                             strongSelf.mainContentContainerNode.addSubnode(previewNode)
                         }
-                        previewNode.updateLayout(size: mediaSize, synchronousLoads: synchronousLoads)
+                        previewNode.updateLayout(message: message, surface: spec.sensitiveMediaSurface, size: mediaSize, synchronousLoads: synchronousLoads) // MARK: NAGRAM
                         previewNodeAlphaTransition.updateAlpha(node: previewNode, alpha: strongSelf.inputActivitiesNode.alpha.isZero ? 1.0 : 0.0)
                         previewNodeTransition.updateFrame(node: previewNode, frame: CGRect(origin: mediaPreviewOffset, size: mediaSize))
                         mediaPreviewOffset.x += mediaSize.width + contentImageSpacing
@@ -5202,13 +5586,13 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                             avatarMediaNode = current
                         } else {
                             avatarMediaNodeTransition = .immediate
-                            avatarMediaNode = ChatListMediaPreviewNode(context: item.context, message: avatarContentImageSpec.message, media: avatarContentImageSpec.media)
+                            avatarMediaNode = ChatListMediaPreviewNode(context: item.context, media: avatarContentImageSpec.media) // MARK: NAGRAM
                             strongSelf.avatarMediaNode = avatarMediaNode
                             strongSelf.contextContainer.addSubnode(avatarMediaNode)
                         }
                         
                         avatarMediaNodeTransition.updateFrame(node: avatarMediaNode, frame: avatarFrame)
-                        avatarMediaNode.updateLayout(size: avatarFrame.size, synchronousLoads: synchronousLoads)
+                        avatarMediaNode.updateLayout(message: avatarContentImageSpec.message, surface: avatarContentImageSpec.sensitiveMediaSurface, size: avatarFrame.size, synchronousLoads: synchronousLoads) // MARK: NAGRAM
                     } else {
                         strongSelf.avatarNode.isHidden = false
                         
@@ -5349,7 +5733,8 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                         
                         let iconOrigin: CGFloat
                         if case .animation = currentVerifiedIconContent {
-                            iconOrigin = contentRect.origin.x
+                            // In a compact side-list row the inline avatar holds the title's left cutout.
+                            iconOrigin = contentRect.origin.x + (item.isSideListCompactPeerRow ? 22.0 : 0.0)
                         } else {
                             iconOrigin = nextTitleIconOrigin
                         }
@@ -5426,18 +5811,23 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                     let leftSeparatorInset: CGFloat
                     let rightSeparatorInset: CGFloat
                     let hideCommunitySeparator = item.useCommunityViewLayout && last
+                    // Separators stay out of the side safe areas. The content-aligned ones end 16pt
+                    // before the right inset; the full-width ones run to the edge unless there is a
+                    // right inset, in which case they end where the content-aligned ones do.
+                    let contentRightSeparatorInset: CGFloat = params.rightInset + 16.0
+                    let fullWidthRightSeparatorInset: CGFloat = params.rightInset.isZero ? 0.0 : contentRightSeparatorInset
                     if case let .groupReference(groupReferenceData) = item.content, groupReferenceData.hiddenByDefault {
-                        leftSeparatorInset = 0.0
-                        rightSeparatorInset = 0.0
+                        leftSeparatorInset = params.leftInset
+                        rightSeparatorInset = fullWidthRightSeparatorInset
                     } else if item.useCommunityViewLayout {
                         leftSeparatorInset = editingOffset + leftInset + rawContentRect.origin.x
-                        rightSeparatorInset = 16.0
+                        rightSeparatorInset = contentRightSeparatorInset
                     } else if (!nextIsPinned && isPinned) || last {
-                        leftSeparatorInset = 0.0
-                        rightSeparatorInset = 0.0
+                        leftSeparatorInset = params.leftInset
+                        rightSeparatorInset = fullWidthRightSeparatorInset
                     } else {
                         leftSeparatorInset = editingOffset + leftInset + rawContentRect.origin.x
-                        rightSeparatorInset = 16.0
+                        rightSeparatorInset = contentRightSeparatorInset
                     }
                     
                     transition.updateFrame(node: strongSelf.separatorNode, frame: CGRect(origin: CGPoint(x: leftSeparatorInset, y: layoutOffset + itemHeight - separatorHeight), size: CGSize(width: params.width - leftSeparatorInset - rightSeparatorInset, height: separatorHeight)))
@@ -5453,6 +5843,12 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                             strongSelf.separatorNode.isHidden = true
                         }
                     }
+                    if last && item.interaction.isSideListMode {
+                        // The side list ends without a closing separator.
+                        strongSelf.separatorNode.isHidden = true
+                    }
+                    strongSelf.separatorBaseIsHidden = strongSelf.separatorNode.isHidden
+                    strongSelf.updateSideListSeparatorVisibility()
                     
                     transition.updateFrame(node: strongSelf.backgroundNode, frame: CGRect(origin: CGPoint(x: 0.0, y: 0.0), size: CGSize(width: layout.contentSize.width, height: itemHeight)))
                     let backgroundColor: UIColor
@@ -5490,10 +5886,20 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                         transition.updateAlpha(node: strongSelf.backgroundNode, alpha: 1.0)
                     }
                     
-                    strongSelf.highlightedBackgroundNode.backgroundColor = highlightedBackgroundColor
+                    // The side list's plate matches its search field.
+                    strongSelf.highlightedBackgroundNode.backgroundColor = item.interaction.isSideListMode ? item.presentationData.theme.rootController.navigationSearchBar.inputFillColor : highlightedBackgroundColor
                     let topNegativeInset: CGFloat = 0.0
-                    strongSelf.highlightedBackgroundNode.frame = CGRect(origin: CGPoint(x: strongSelf.revealOffset, y: layoutOffset - separatorHeight - topNegativeInset), size: CGSize(width: layout.contentSize.width, height: layout.contentSize.height + separatorHeight + topNegativeInset))
-                    transition.updateCornerRadius(node: strongSelf.highlightedBackgroundNode, cornerRadius: strongSelf.isRevealOptionsActive ? 26.0 : 0.0)
+                    var highlightedBackgroundFrame = CGRect(origin: CGPoint(x: params.leftInset, y: layoutOffset - separatorHeight - topNegativeInset), size: CGSize(width: layout.contentSize.width - params.leftInset - params.rightInset, height: layout.contentSize.height + separatorHeight + topNegativeInset))
+                    if item.interaction.isSideListMode {
+                        // The side list highlights a row as an inset rounded plate. Its search's list is inset itself.
+                        if !item.interaction.isSearchMode {
+                            highlightedBackgroundFrame = highlightedBackgroundFrame.insetBy(dx: 8.0, dy: 0.0)
+                        }
+                        strongSelf.revealOptionsHighlightedBackgroundRestingCornerRadius = 24.0
+                    } else {
+                        strongSelf.revealOptionsHighlightedBackgroundRestingCornerRadius = 0.0
+                    }
+                    strongSelf.updateRevealOptionsHighlightedBackgroundFrame(strongSelf.highlightedBackgroundNode, frame: highlightedBackgroundFrame, aboveNodes: [strongSelf.separatorNode, strongSelf.backgroundNode])
                     
                     if let peerPresence = peerPresence {
                         strongSelf.peerPresenceManager?.reset(presence: EnginePeer.Presence(status: peerPresence.status, lastActivity: 0), isOnline: online)
@@ -5501,24 +5907,73 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                     
                     strongSelf.updateLayout(size: CGSize(width: layout.contentSize.width, height: itemHeight), leftInset: params.leftInset, rightInset: params.rightInset)
                     
-                    if item.editing || SGSimpleSettings.shared.disableChatSwipeOptions {
+                    if item.editing {
                         strongSelf.setRevealOptions((left: [], right: []), enableAnimations: item.context.sharedContext.energyUsageSettings.fullTranslucency)
                     } else {
                         strongSelf.setRevealOptions((left: peerLeftRevealOptions, right: peerRevealOptions), enableAnimations: item.context.sharedContext.energyUsageSettings.fullTranslucency)
                     }
                     if !strongSelf.customAnimationInProgress {
-                        strongSelf.setRevealOptionsOpened(item.hasActiveRevealControls, animated: true)
+                        strongSelf.setRevealOptionsOpened(allowsQuickActions && item.hasActiveRevealControls, animated: true) // MARK: NAGRAM
                     }
                     
+                    strongSelf.accessibilityIsPinned = item.isPinned && promoInfo == nil
+                    strongSelf.accessibilityIsMuted = isMuted
+                    // The text the date slot draws: no date on archive rows, the Ad/PSA label on promo rows.
+                    let displayedDateText = dateAttributedString?.string ?? ""
+                    strongSelf.accessibilityDateText = displayedDateText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : displayedDateText
+                    strongSelf.accessibilityDraftText = accessibilityDraftText
+                    strongSelf.accessibilityActivityText = strongSelf.inputActivitiesNode.alpha.isZero ? nil : strongSelf.inputActivitiesNode.displayedText
+                    switch currentCredibilityIconContent {
+                    case .verified:
+                        strongSelf.accessibilityCredibilityText = item.presentationData.strings.VoiceOver_Common_Verified
+                    case .premium:
+                        strongSelf.accessibilityCredibilityText = item.presentationData.strings.Premium_Premium
+                    case let .text(_, string):
+                        strongSelf.accessibilityCredibilityText = string == item.presentationData.strings.Message_FakeAccount.uppercased() ? item.presentationData.strings.Message_FakeAccount : item.presentationData.strings.Message_ScamAccount
+                    default:
+                        strongSelf.accessibilityCredibilityText = nil
+                    }
                     strongSelf.view.accessibilityLabel = strongSelf.accessibilityLabel
                     strongSelf.view.accessibilityValue = strongSelf.accessibilityValue
-                    
-                    if !customActions.isEmpty {
-                        strongSelf.view.accessibilityCustomActions = customActions.map({ action -> UIAccessibilityCustomAction in
-                            return ChatListItemAccessibilityCustomAction(name: action.name, target: strongSelf, selector: #selector(strongSelf.performLocalAccessibilityCustomAction(_:)), key: action.key)
-                        })
+                    if item.editing {
+                        strongSelf.view.accessibilityTraits = item.selected ? [.button, .selected] : [.button]
                     } else {
-                        strongSelf.view.accessibilityCustomActions = nil
+                        strongSelf.view.accessibilityTraits = [.button]
+                    }
+                    
+                    let hasOpenAppAction = actionButtonTitleNodeLayoutAndApply != nil
+                    let hasMoreAction = strongSelf.contextContainer.isGestureEnabled
+                    var accessibilityCustomActionsKey: [String] = customActionOptions.map { "\($0.key):\($0.name)" }
+                    if hasOpenAppAction {
+                        accessibilityCustomActionsKey.append("open:\(item.presentationData.strings.ChatList_InlineButtonOpenApp)")
+                    }
+                    if hasMoreAction {
+                        accessibilityCustomActionsKey.append("more:\(item.presentationData.strings.Common_More)")
+                    }
+                    if strongSelf.accessibilityCustomActionsKey != accessibilityCustomActionsKey {
+                        strongSelf.accessibilityCustomActionsKey = accessibilityCustomActionsKey
+                        var accessibilityCustomActions: [UIAccessibilityCustomAction] = customActionOptions.map({ option -> UIAccessibilityCustomAction in
+                            return ChatListItemAccessibilityCustomAction(name: option.name, target: strongSelf, selector: #selector(strongSelf.performLocalAccessibilityCustomAction(_:)), key: option.key)
+                        })
+                        if hasOpenAppAction {
+                            // The inline OPEN button of a bot with a web app: the same path as its tap.
+                            accessibilityCustomActions.insert(UIAccessibilityCustomAction(name: item.presentationData.strings.ChatList_InlineButtonOpenApp, actionHandler: { [weak strongSelf] _ in
+                                strongSelf?.actionButtonPressed()
+                                return true
+                            }), at: 0)
+                        }
+                        if hasMoreAction {
+                            // The long-press menu (pin, mute, ...), as `secondaryAction` opens it: no gesture, so the menu
+                            // shows without peeking into the chat. Off in edit mode, as the gesture is (`setupItem`).
+                            accessibilityCustomActions.append(UIAccessibilityCustomAction(name: item.presentationData.strings.Common_More, actionHandler: { [weak strongSelf] _ in
+                                guard let strongSelf, let item = strongSelf.item, let activateChatPreview = item.interaction.activateChatPreview else {
+                                    return false
+                                }
+                                activateChatPreview(item, nil, strongSelf.contextContainer, nil, nil)
+                                return true
+                            }))
+                        }
+                        strongSelf.view.accessibilityCustomActions = accessibilityCustomActions.isEmpty ? nil : accessibilityCustomActions
                     }
                     
                     strongSelf.avatarTapRecognizer?.isEnabled = item.interaction.inlineNavigationLocation == nil
@@ -5640,8 +6095,15 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
 
         transition.updateBounds(node: self.contextContainer, bounds: self.contextContainer.frame.offsetBy(dx: -offset, dy: 0.0))
 
-        let highlightedBackgroundFrame = self.highlightedBackgroundNode.frame
-        transition.updateFrame(node: self.highlightedBackgroundNode, frame: CGRect(origin: CGPoint(x: offset, y: highlightedBackgroundFrame.minY), size: highlightedBackgroundFrame.size))
+    }
+
+    override public func revealOptionsSurfaceUpdated(progress: CGFloat) {
+        self.updateIsHighlighted(transition: .immediate)
+    }
+
+    override public func revealOptionsSeparatorAlphaUpdated() {
+        super.revealOptionsSeparatorAlphaUpdated()
+        self.updateSeparatorAlpha(transition: .immediate)
     }
 
     override public func revealOptionsActiveStateUpdated(isActive: Bool, transition: ContainedViewLayoutTransition) {
@@ -5685,6 +6147,23 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
         }
     }
     
+    override public func revealOptionAnimationKey(_ key: Int32) -> Int32 {
+        switch key {
+        case RevealOptionKey.unpin.rawValue:
+            return RevealOptionKey.pin.rawValue
+        case RevealOptionKey.unmute.rawValue:
+            return RevealOptionKey.mute.rawValue
+        case RevealOptionKey.unarchive.rawValue:
+            return RevealOptionKey.archive.rawValue
+        case RevealOptionKey.unhide.rawValue:
+            return RevealOptionKey.hide.rawValue
+        case RevealOptionKey.close.rawValue:
+            return RevealOptionKey.open.rawValue
+        default:
+            return key
+        }
+    }
+
     override public func revealOptionSelected(_ option: ItemListRevealOption, animated: Bool) {
         guard let item = self.item else {
             return
@@ -5760,10 +6239,11 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                 self.animateRevealOptionsFill {
                     self.revealOptionsInteractivelyClosed()
                     self.customAnimationInProgress = false
+                    self.resetRevealOptionsAfterFill()
                 }
             case RevealOptionKey.unhide.rawValue:
+                self.closeRevealOptionsHoldingOptions()
                 item.interaction.toggleArchivedFolderHiddenByDefault()
-                close = false
             case RevealOptionKey.hidePsa.rawValue:
                 if let item = self.item, case let .peer(peerData) = item.content {
                     item.interaction.hidePsa(peerData.peer.peerId)
@@ -5807,8 +6287,10 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                 self.animateRevealOptionsFill {
                     self.revealOptionsInteractivelyClosed()
                     self.customAnimationInProgress = false
+                    self.resetRevealOptionsAfterFill()
                 }
             case RevealOptionKey.unhide.rawValue:
+                self.closeRevealOptionsHoldingOptions()
                 item.interaction.setPeerThreadHidden(peerId, threadId, false)
             default:
                 break
@@ -5891,14 +6373,23 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
             }
         }
         
+        // MARK: NAGRAM — 明确的箭头点击优先于头像动态手势。
+        if !item.editing, !item.hasActiveRevealControls, item.interaction.inlineNavigationLocation == nil,
+           item.nagramUsesAvatarSettings, !NagramSettings.shared.disableCommunityChatGrouping,
+           NagramSettings.shared.communityAvatarTapActionValue == .arrow,
+           let button = self.nagramCommunityArrowButton, !button.isHidden,
+           button.bounds.contains(self.view.convert(point, to: button)) {
+            return button
+        }
+
         if let _ = item.interaction.inlineNavigationLocation {
         } else {
             var isCommunity = false
             if case let .peer(peerData) = item.content, case .community = peerData.peer.peer {
                 isCommunity = true
             }
-            var shouldHitTestAvatar = !isCommunity && self.avatarNode.storyStats != nil
-            if case let .peer(peerData) = item.content, let peer = peerData.peer.peer, peer.containerPeerId != nil {
+            var shouldHitTestAvatar = !isCommunity && !item.nagramHidesAvatarStories && self.avatarNode.storyStats != nil // MARK: NAGRAM
+            if item.nagramOpensCommunityFromAvatar, case let .peer(peerData) = item.content, let peer = peerData.peer.peer, peer.containerPeerId != nil { // MARK: NAGRAM — 仅在整个头像打开社区时扩大命中区域
                 shouldHitTestAvatar = true
             }
             if shouldHitTestAvatar {
@@ -5911,22 +6402,62 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
         return super.hitTest(point, with: event)
     }
     
+    // MARK: NAGRAM — 箭头的点击不经过动态分支，并再次检查设置防止旧布局命中。
+    @objc private func nagramCommunityArrowPressed() {
+        guard let item = self.item, item.nagramUsesAvatarSettings, !item.editing, !item.hasActiveRevealControls,
+              item.interaction.inlineNavigationLocation == nil,
+              !NagramSettings.shared.disableCommunityChatGrouping,
+              NagramSettings.shared.communityAvatarTapActionValue == .arrow,
+              case let .peer(peerData) = item.content,
+              let communityId = peerData.peer.peer?.containerPeerId else {
+            return
+        }
+        item.interaction.openCommunity(communityId)
+    }
+
     @objc private func avatarStoryTapGesture(_ recognizer: UITapGestureRecognizer) {
         if case .ended = recognizer.state {
             guard let item = self.item else {
+                return
+            }
+            // MARK: NAGRAM — “打开社区”模式优先社区；其余模式保留动态或列表行导航。
+            if item.nagramUsesAvatarSettings {
+                guard !item.editing, !item.hasActiveRevealControls, item.interaction.inlineNavigationLocation == nil else {
+                    return
+                }
+                switch item.content {
+                case .loading:
+                    return
+                case let .peer(peerData):
+                    if item.nagramOpensCommunityFromAvatar, let communityId = peerData.peer.peer?.containerPeerId {
+                        item.interaction.openCommunity(communityId)
+                    } else if !item.nagramHidesAvatarStories, let stats = peerData.storyState?.stats, stats.totalCount > 0 || stats.hasLiveItems {
+                        item.interaction.openStories(.peer(peerData.peer.peerId), self)
+                    } else {
+                        item.nagramSelectChat()
+                    }
+                case .groupReference:
+                    if !item.nagramHidesAvatarStories, self.avatarNode.storyStats != nil {
+                        item.interaction.openStories(.archive, self)
+                    } else {
+                        item.nagramSelectChat()
+                    }
+                }
                 return
             }
             switch item.content {
             case .loading:
                 break
             case let .peer(peerData):
-                if let peer = peerData.peer.peer, let linkedCommunityId = peer.containerPeerId {
+                if !NagramSettings.shared.disableCommunityChatGrouping, let peer = peerData.peer.peer, let linkedCommunityId = peer.containerPeerId { // MARK: NAGRAM — 拆分显示时头像恢复原有动态入口
                     item.interaction.openCommunity(linkedCommunityId)
-                } else {
+                } else if !item.nagramHidesAvatarStories { // MARK: NAGRAM — 防止设置刷新前的旧手势打开动态。
                     item.interaction.openStories(.peer(peerData.peer.peerId), self)
                 }
             case .groupReference:
-                item.interaction.openStories(.archive, self)
+                if !item.nagramHidesAvatarStories { // MARK: NAGRAM
+                    item.interaction.openStories(.archive, self)
+                }
             }
         }
     }

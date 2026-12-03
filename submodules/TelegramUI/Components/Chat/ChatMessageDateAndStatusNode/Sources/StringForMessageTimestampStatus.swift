@@ -6,6 +6,8 @@ import TelegramStringFormatting
 import TextFormat
 import LocalizedPeerData
 import AccountContext
+// MARK: NAGRAM
+import NagramSettings
 
 public enum MessageTimestampStatusFormat {
     case full
@@ -61,6 +63,62 @@ private func monthAtIndex(_ index: Int, strings: PresentationStrings) -> String 
     }
 }
 
+/// Who a message is signed by where its time is shown: a post's signature or author, a business bot's title. Without
+/// bubbles the message's context menu shows it instead (spec 5.9).
+public func messageTimestampStatusAuthorTitle(context: AccountContext, message: EngineMessage, strings: PresentationStrings, nameDisplayOrder: PresentationPersonNameOrder) -> String? {
+    var authorTitle: String?
+    if let author = message.author, case .user = author {
+        if let peer = message.peers[message.id.peerId] as? TelegramChannel, case .broadcast = peer.info {
+            if let channel = message.peers[message.id.peerId] as? TelegramChannel, case let .broadcast(info) = channel.info, message.author?.id != channel.id, info.flags.contains(.messagesShouldHaveProfiles) {
+            } else {
+                authorTitle = author.displayTitle(strings: strings, displayOrder: nameDisplayOrder)
+            }
+        } else if let forwardInfo = message.forwardInfo, forwardInfo.sourceMessageId?.peerId.namespace == Namespaces.Peer.CloudChannel {
+            authorTitle = forwardInfo.authorSignature
+        }
+    } else {
+        if let peer = message.peers[message.id.peerId] as? TelegramChannel, case .broadcast = peer.info {
+            if let channel = message.peers[message.id.peerId] as? TelegramChannel, case let .broadcast(info) = channel.info, message.author?.id != channel.id, info.flags.contains(.messagesShouldHaveProfiles) {
+            } else {
+                for attribute in message.attributes {
+                    if let attribute = attribute as? AuthorSignatureMessageAttribute {
+                        authorTitle = attribute.signature
+                        break
+                    }
+                }
+            }
+        }
+        
+        if message.id.peerId != context.account.peerId {
+            for attribute in message.attributes {
+                if let attribute = attribute as? SourceReferenceMessageAttribute {
+                    if let forwardInfo = message.forwardInfo {
+                        if forwardInfo.author?.id == attribute.messageId.peerId {
+                            if authorTitle == nil {
+                                authorTitle = forwardInfo.authorSignature
+                            }
+                        }
+                    }
+                    break
+                }
+            }
+        }
+    }
+    
+    if authorTitle == nil {
+        for attribute in message.attributes {
+            if let attribute = attribute as? InlineBusinessBotMessageAttribute {
+                if let title = attribute.title {
+                    authorTitle = title
+                } else if let peerId = attribute.peerId, let peer = message.peers[peerId] {
+                    authorTitle = peer.debugDisplayTitle
+                }
+            }
+        }
+    }
+    return authorTitle
+}
+
 public func stringForMessageTimestampStatus(
     context: AccountContext,
     message: EngineMessage,
@@ -98,7 +156,7 @@ public func stringForMessageTimestampStatus(
     var displayFullDate = false
     if case .full = format, timestamp > 100000 {
         displayFullDate = true
-    } else if let forwardInfo = message.forwardInfo, message.id.peerId == context.account.peerId {
+    } else if let forwardInfo = message.forwardInfo, message.id.peerId == context.account.peerId, !associatedData.isForwardOptionsPreview {
         displayFullDate = true
         timestamp = forwardInfo.date
     }
@@ -182,55 +240,9 @@ public func stringForMessageTimestampStatus(
         dateText = strings.Message_ImportedDateFormat(dateStringForDay(strings: strings, dateTimeFormat: dateTimeFormat, timestamp: forwardInfo.date), stringForMessageTimestamp(timestamp: forwardInfo.date, dateTimeFormat: dateTimeFormat), dateText).string
     }
     
-    var authorTitle: String?
-    if let author = message.author, case .user = author {
-        if let peer = message.peers[message.id.peerId] as? TelegramChannel, case .broadcast = peer.info {
-            if let channel = message.peers[message.id.peerId] as? TelegramChannel, case let .broadcast(info) = channel.info, message.author?.id != channel.id, info.flags.contains(.messagesShouldHaveProfiles) {
-            } else {
-                authorTitle = author.displayTitle(strings: strings, displayOrder: nameDisplayOrder)
-            }
-        } else if let forwardInfo = message.forwardInfo, forwardInfo.sourceMessageId?.peerId.namespace == Namespaces.Peer.CloudChannel {
-            authorTitle = forwardInfo.authorSignature
-        }
-    } else {
-        if let peer = message.peers[message.id.peerId] as? TelegramChannel, case .broadcast = peer.info {
-            if let channel = message.peers[message.id.peerId] as? TelegramChannel, case let .broadcast(info) = channel.info, message.author?.id != channel.id, info.flags.contains(.messagesShouldHaveProfiles) {
-            } else {
-                for attribute in message.attributes {
-                    if let attribute = attribute as? AuthorSignatureMessageAttribute {
-                        authorTitle = attribute.signature
-                        break
-                    }
-                }
-            }
-        }
-        
-        if message.id.peerId != context.account.peerId {
-            for attribute in message.attributes {
-                if let attribute = attribute as? SourceReferenceMessageAttribute {
-                    if let forwardInfo = message.forwardInfo {
-                        if forwardInfo.author?.id == attribute.messageId.peerId {
-                            if authorTitle == nil {
-                                authorTitle = forwardInfo.authorSignature
-                            }
-                        }
-                    }
-                    break
-                }
-            }
-        }
-    }
-    
-    if authorTitle == nil {
-        for attribute in message.attributes {
-            if let attribute = attribute as? InlineBusinessBotMessageAttribute {
-                if let title = attribute.title {
-                    authorTitle = title
-                } else if let peerId = attribute.peerId, let peer = message.peers[peerId] {
-                    authorTitle = peer.debugDisplayTitle
-                }
-            }
-        }
+    var authorTitle = messageTimestampStatusAuthorTitle(context: context, message: message, strings: strings, nameDisplayOrder: nameDisplayOrder)
+    if (Namespaces.Message.allEphemeral.contains(message.id.namespace) || Namespaces.Message.allWelcomeMessages.contains(message.id.namespace)), let channel = message.peers[message.id.peerId] as? TelegramChannel, case .broadcast = channel.info {
+        authorTitle = nil
     }
     
     if let subject = associatedData.subject, case let .messageOptions(_, _, info) = subject, case .forward = info {
@@ -248,6 +260,7 @@ public func stringForMessageTimestampStatus(
         }
     }
     
+    // MARK: NAGRAM — WyGram retained message/photo status.
     if let local = message.attributes.first(where: { $0 is WyGramMessageHistoryAttribute }) as? WyGramMessageHistoryAttribute {
         let chinese = strings.baseLanguageCode.hasPrefix("zh")
         if local.deletedAt != nil {
@@ -259,5 +272,23 @@ public func stringForMessageTimestampStatus(
     if message.attributes.contains(where: { $0 is WyGramRetainedPhotoAttribute }) {
         dateText = (strings.baseLanguageCode.hasPrefix("zh") ? "已保留 · " : "Saved · ") + dateText
     }
+
+    // MARK: NAGRAM
+    if NagramSettings.shared.showMessageId, message.id.namespace == Namespaces.Message.Cloud, !associatedData.isForwardOptionsPreview {
+        let peerNamespace = message.id.peerId.namespace
+        if peerNamespace == Namespaces.Peer.CloudGroup || peerNamespace == Namespaces.Peer.CloudChannel {
+            dateText = "\(dateText) | \(message.id.id)"
+        }
+    }
+    // MARK: NAGRAM — 频道消息在浏览数后显示转发次数
+    if NagramSettings.shared.showChannelForwardCount, !associatedData.isForwardOptionsPreview, let channel = message.peers[message.id.peerId] as? TelegramChannel, case .broadcast = channel.info {
+        for attribute in message.attributes {
+            if let attribute = attribute as? ForwardCountMessageAttribute, attribute.count > 0 {
+                dateText = "\u{21AA}\u{FE0E}" + compactNumericCountString(attribute.count, decimalSeparator: dateTimeFormat.decimalSeparator) + " " + dateText
+                break
+            }
+        }
+    }
+    
     return dateText
 }

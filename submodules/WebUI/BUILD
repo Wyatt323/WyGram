@@ -1,11 +1,5 @@
 load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library")
 
-sgdeps = [
-    "//Swiftgram/SGAPIWebSettings:SGAPIWebSettings",
-    "//Swiftgram/SGConfig:SGConfig",
-    "//Swiftgram/SGLogging:SGLogging"
-]
-
 swift_library(
     name = "WebUI",
     module_name = "WebUI",
@@ -15,7 +9,7 @@ swift_library(
     copts = [
         "-warnings-as-errors",
     ],
-    deps = sgdeps + [
+    deps = [
         "//submodules/SSignalKit/SwiftSignalKit:SwiftSignalKit",
     	"//submodules/AsyncDisplayKit:AsyncDisplayKit",
         "//submodules/Display:Display",
@@ -31,6 +25,7 @@ swift_library(
         "//submodules/LegacyComponents:LegacyComponents",
         "//submodules/UrlHandling:UrlHandling",
         "//submodules/MoreButtonNode:MoreButtonNode",
+        "//submodules/TelegramUI/Components/MoreHeaderButton",
         "//submodules/BotPaymentsUI:BotPaymentsUI",
         "//submodules/PromptUI:PromptUI",
         "//submodules/PhoneNumberFormat:PhoneNumberFormat",

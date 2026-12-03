@@ -1,8 +1,3 @@
-// MARK: Swiftgram
-import SGSimpleSettings
-import SGSettingsUI
-import SGStrings
-import CountrySelectionUI
 import Foundation
 import UIKit
 import Display
@@ -21,18 +16,83 @@ import WebUI
 import AvatarNode
 import PeerNameColorItem
 import BoostLevelIconComponent
+// MARK: NAGRAM
+import TranslateUI
+import NagramSettings
+import NagramStrings
 
 private let enabledPublicBioEntities: EnabledEntityTypes = [.allUrl, .mention, .hashtag]
-private let enabledPrivateBioEntities: EnabledEntityTypes = [.allUrl, .mention, .hashtag] // MARK: Swiftgram
+private let enabledPrivateBioEntities: EnabledEntityTypes = [.internalUrl, .mention, .hashtag]
+
+private func peerVerificationDescriptionEntities(_ verification: PeerVerification) -> [MessageTextEntity] {
+    var result = verification.descriptionEntities
+    for entity in generateTextEntities(verification.description, enabledTypes: [.allUrl]) {
+        let hasOverlappingLink = result.contains(where: { current in
+            switch current.type {
+            case .Url, .TextUrl, .Email:
+                return current.range.overlaps(entity.range)
+            default:
+                return false
+            }
+        })
+        if !hasOverlappingLink {
+            result.append(entity)
+        }
+    }
+    return result
+}
+
+// MARK: NAGRAM
+private func nagramFormattedRegistrationMonth(_ registrationDate: String, strings: PresentationStrings) -> String? {
+    let components = registrationDate.components(separatedBy: ".")
+    guard components.count == 2, let month = Int32(components[0]), let year = Int32(components[1]) else {
+        return nil
+    }
+    return stringForMonth(strings: strings, month: month - 1, ofYear: year - 1900)
+}
+
+private func nagramFormattedRegistrationDate(_ result: NagramRegistrationDateResult, languageCode: String) -> String {
+    switch result.kind {
+    case .approximately:
+        return NagramLocalization.shared.localizedString("Nagram.RegDate.Approximately", languageCode, args: result.date)
+    case .newerThan:
+        return NagramLocalization.shared.localizedString("Nagram.RegDate.Newer", languageCode, args: result.date)
+    case .olderThan:
+        return NagramLocalization.shared.localizedString("Nagram.RegDate.Older", languageCode, args: result.date)
+    }
+}
+
+private struct NagramRegistrationDateDisplayText {
+    let displayText: String
+    let copyText: String?
+}
+
+private func nagramRegistrationDateDisplayText(userId: Int64, fallbackRegistrationDate: String?, presentationData: PresentationData) -> NagramRegistrationDateDisplayText {
+    let languageCode = presentationData.strings.baseLanguageCode
+
+    if let table = NagramRegistrationDateTable.shared {
+        let text = nagramFormattedRegistrationDate(table.estimate(userId: userId), languageCode: languageCode)
+        return NagramRegistrationDateDisplayText(displayText: text, copyText: text)
+    }
+
+    if let fallbackText = fallbackRegistrationDate.flatMap({ nagramFormattedRegistrationMonth($0, strings: presentationData.strings) }) {
+        return NagramRegistrationDateDisplayText(
+            displayText: NagramLocalization.shared.localizedString("Nagram.RegDate.LoadFailedWithFallback", languageCode, args: fallbackText),
+            copyText: fallbackText
+        )
+    } else {
+        return NagramRegistrationDateDisplayText(displayText: ngI18n("Nagram.RegDate.LoadFailed", languageCode), copyText: nil)
+    }
+}
 
 enum InfoSection: Int, CaseIterable {
     case unofficial
     case community
-    case swiftgram
     case groupLocation
     case calls
     case personalChannel
     case peerInfo
+    case agentProviders
     case balances
     case permissions
     case peerInfoTrailing
@@ -40,10 +100,11 @@ enum InfoSection: Int, CaseIterable {
     case peerMembers
     case channelMonoforum
     case botAffiliateProgram
+    case nagram // MARK: NAGRAM — 资料页 ID/DC/注册日期分组
 }
 
 func infoItems(
-    nearestChatParticipant: (String?, Int32?), showProfileId: Bool, data: PeerInfoScreenData?,
+    data: PeerInfoScreenData?,
     context: AccountContext,
     presentationData: PresentationData,
     interaction: PeerInfoInteraction,
@@ -59,13 +120,6 @@ func infoItems(
     }
     
     var currentPeerInfoSection: InfoSection = .peerInfo
-
-    // MARK: Swiftgram
-    var sgItemId = 0
-    var idText = ""
-    var isMutualContact = false
-    //    var isUser = false
-    //    let lang = presentationData.strings.baseLanguageCode
         
     var items: [InfoSection: [PeerInfoScreenItem]] = [:]
     for section in InfoSection.allCases {
@@ -122,15 +176,14 @@ func infoItems(
         let ItemBotAddToChat = 9002
         let ItemBotAddToChatInfo = 9003
         let ItemVerification = 9004
+        let ItemAgentInfo = 9100
+        let ItemAgentAddProvider = 9101
+        let ItemAgentProvidersInfo = 9102
         let ItemCommunity = 10000
         
         if let cachedUserData = data.cachedData as? CachedUserData, cachedUserData.flags.contains(.unofficialSecurityRisk) {
-            items[.unofficial]!.append(PeerInfoScreenInfoItem(id: 0, title: "", text: .markdown(presentationData.strings.PeerInfo_UnofficialSecurityRisk(EnginePeer(user).compactDisplayTitle).string), style: .compact, linkAction: nil))
+            items[.unofficial]!.append(PeerInfoScreenInfoItem(id: 0, title: "", text: .plain(presentationData.strings.PeerInfo_UnofficialSecurityRisk(EnginePeer(user).compactDisplayTitle).string), style: .compact, linkAction: nil))
         }
-        // MARK: Swiftgram
-        isMutualContact = user.flags.contains(.mutualContact)
-        idText = String(user.id.id._internalGetInt64Value())
-//        isUser = true
         
         if !callMessages.isEmpty {
             items[.calls]!.append(PeerInfoScreenCallListItem(id: ItemCallList, messages: callMessages))
@@ -172,7 +225,8 @@ func infoItems(
             ))
         }
         
-        if let phone = user.phone, !(SGSimpleSettings.shared.hidePhoneInSettings && isMyProfile) {
+        // MARK: NAGRAM
+        if let phone = user.phone, !NagramSettings.shared.hidePhoneInSettings {
             let formattedPhone = formatPhoneNumber(context: context, number: phone)
             let label: String
             if formattedPhone.hasPrefix("+888 ") {
@@ -194,7 +248,6 @@ func infoItems(
             if !usernames.isEmpty {
                 additionalUsernames = presentationData.strings.Profile_AdditionalUsernames(String(usernames.map { "@\($0.username)" }.joined(separator: ", "))).string
             }
-            
             items[currentPeerInfoSection]!.append(
                 PeerInfoScreenLabeledValueItem(
                     id: ItemUsername,
@@ -257,6 +310,13 @@ func infoItems(
                 hasWebApp = true
             }
             
+            // An agent bot asks for a key until one is connected, then lists the connected providers.
+            var agentKeys: [EngineAgentProviderKey]?
+            if data.agentSettingsContext != nil, let settings = data.agentState?.settings {
+                agentKeys = settings.keys
+            }
+            let hasAgentKeyButton = agentKeys?.isEmpty == true
+            
             if user.isFake {
                 items[currentPeerInfoSection]!.append(PeerInfoScreenLabeledValueItem(id: ItemAbout, label: "", text: user.botInfo != nil ? presentationData.strings.UserInfo_FakeBotWarning : presentationData.strings.UserInfo_FakeUserWarning, textColor: .primary, textBehavior: .multiLine(maxLines: 100, enabledEntities: user.botInfo != nil ? enabledPrivateBioEntities : []), action: nil, requestLayout: { animated in
                     interaction.requestLayout(animated)
@@ -265,9 +325,13 @@ func infoItems(
                 items[currentPeerInfoSection]!.append(PeerInfoScreenLabeledValueItem(id: ItemAbout, label: user.botInfo == nil ? presentationData.strings.Profile_About : presentationData.strings.Profile_BotInfo, text: user.botInfo != nil ? presentationData.strings.UserInfo_ScamBotWarning : presentationData.strings.UserInfo_ScamUserWarning, textColor: .primary, textBehavior: .multiLine(maxLines: 100, enabledEntities: user.botInfo != nil ? enabledPrivateBioEntities : []), action: nil, requestLayout: { animated in
                     interaction.requestLayout(animated)
                 }))
-            } else if hasAbout || hasNote || hasWebApp {
+            } else if hasAbout || hasNote || hasWebApp || hasAgentKeyButton {
                 var actionButton: PeerInfoScreenLabeledValueItem.Button?
-                if hasWebApp {
+                if hasAgentKeyButton {
+                    actionButton = PeerInfoScreenLabeledValueItem.Button(title: presentationData.strings.Agent_AddKey, action: {
+                        interaction.openAgentConnect()
+                    })
+                } else if hasWebApp {
                     actionButton = PeerInfoScreenLabeledValueItem.Button(title: presentationData.strings.PeerInfo_OpenAppButton, action: {
                         guard let parentController = interaction.getController() else {
                             return
@@ -300,7 +364,7 @@ func infoItems(
                     })
                 }
                 
-                if hasAbout || hasWebApp {
+                if hasAbout || hasWebApp || hasAgentKeyButton {
                     var label: String = ""
                     if let about = cachedData.about, !about.isEmpty {
                         label = user.botInfo == nil ? presentationData.strings.Profile_About : presentationData.strings.Profile_BotInfo
@@ -322,7 +386,11 @@ func infoItems(
                     }))
                 }
                 
-                if let botInfo = user.botInfo, botInfo.flags.contains(.canEdit) {
+                if hasAgentKeyButton {
+                    items[currentPeerInfoSection]!.append(PeerInfoScreenCommentItem(id: ItemAgentInfo, text: presentationData.strings.Agent_AddKeyInfo))
+                    
+                    currentPeerInfoSection = .peerInfoTrailing
+                } else if let botInfo = user.botInfo, botInfo.flags.contains(.canEdit) {
                     items[currentPeerInfoSection]!.append(PeerInfoScreenCommentItem(id: ItemAppFooter, text: presentationData.strings.PeerInfo_AppFooterAdmin, linkAction: { action in
                         if case let .tap(url) = action {
                             context.sharedContext.applicationBindings.openUrl(url)
@@ -336,6 +404,28 @@ func infoItems(
                             context.sharedContext.applicationBindings.openUrl(url)
                         }
                     }))
+                    
+                    currentPeerInfoSection = .peerInfoTrailing
+                }
+                
+                if let agentKeys, !agentKeys.isEmpty {
+                    let providers = data.agentState?.providers ?? []
+                    for key in agentKeys {
+                        let provider = providers.first(where: { $0.id == key.provider }) ?? EngineAgentProvider(id: key.provider, title: key.provider, vendor: "", keyUrl: "", modelsSearchable: false, iconEmojiId: nil)
+                        let isActive = agentKeys.count > 1 && data.agentState?.settings?.activeProvider == key.provider
+                        items[.agentProviders]!.append(PeerInfoScreenAgentProviderItem(id: "agent_\(key.provider)", context: context, provider: provider, isActive: isActive, action: agentKeys.count > 1 ? {
+                            interaction.setAgentActiveProvider(key.provider)
+                        } : nil, contextAction: { node, gesture in
+                            interaction.openAgentProviderContextMenu(key.provider, node, gesture)
+                        }))
+                    }
+                    let connectedIds = Set(agentKeys.map(\.provider))
+                    if providers.contains(where: { !connectedIds.contains($0.id) }) {
+                        items[.agentProviders]!.append(PeerInfoScreenActionItem(id: ItemAgentAddProvider, text: presentationData.strings.Agent_AddAnotherProvider, color: .accent, icon: generateTintedImage(image: UIImage(bundleImageName: "Chat/Input/Text/InputAIIcon"), color: presentationData.theme.list.itemAccentColor), alignment: .peerList, action: {
+                            interaction.openAgentConnect()
+                        }))
+                    }
+                    items[.agentProviders]!.append(PeerInfoScreenCommentItem(id: ItemAgentProvidersInfo, text: presentationData.strings.Agent_ProvidersInfo))
                     
                     currentPeerInfoSection = .peerInfoTrailing
                 }
@@ -436,6 +526,18 @@ func infoItems(
                     }
                 }
                 
+                // Report is in the More menu; a header without More (a secret chat with a non-contact) offers it as a
+                // row instead. On a secret chat it reports the user.
+                var isSecretChat = false
+                if let chatPeer = data.chatPeer, case .secretChat = chatPeer {
+                    isSecretChat = true
+                }
+                if !peerInfoUserHeaderHasMore(user, isSecretChat: isSecretChat, isContact: data.isContact) && peerInfoCanReportUser(user, accountPeerId: context.account.peerId) {
+                    items[currentPeerInfoSection]!.append(PeerInfoScreenActionItem(id: ItemReport, text: presentationData.strings.ReportPeer_Report, action: {
+                        interaction.openReport(.default)
+                    }))
+                }
+                
                 if let encryptionKeyFingerprint = data.encryptionKeyFingerprint {
                     items[currentPeerInfoSection]!.append(PeerInfoScreenDisclosureEncryptionKeyItem(id: ItemEncryptionKey, text: presentationData.strings.Profile_EncryptionKey, fingerprint: encryptionKeyFingerprint, action: {
                         interaction.openEncryptionKey()
@@ -526,20 +628,10 @@ func infoItems(
                 }
                                 
                 if let verification = (data.cachedData as? CachedUserData)?.verification {
-                    let description: String
-                    let descriptionString = verification.description
-                    let entities = generateTextEntities(descriptionString, enabledTypes: [.allUrl])
-                    if let entity = entities.first {
-                        let range = NSRange(location: entity.range.lowerBound, length: entity.range.upperBound - entity.range.lowerBound)
-                        let url = (descriptionString as NSString).substring(with: range)
-                        description = descriptionString.replacingOccurrences(of: url, with: "[\(url)](\(url))")
-                    } else {
-                        description = descriptionString
-                    }
                     let attributedPrefix = NSMutableAttributedString(string: "  ")
                     attributedPrefix.addAttribute(ChatTextInputAttributes.customEmoji, value: ChatTextInputTextCustomEmojiAttribute(interactivelySelectedFromPackId: nil, fileId: verification.iconFileId, file: nil), range: NSMakeRange(0, 1))
                     
-                    items[currentPeerInfoSection]!.append(PeerInfoScreenCommentItem(id: ItemVerification, text: description, attributedPrefix: attributedPrefix, useAccentLinkColor: false, linkAction: { action in
+                    items[currentPeerInfoSection]!.append(PeerInfoScreenCommentItem(id: ItemVerification, text: verification.description, entities: peerVerificationDescriptionEntities(verification), attributedPrefix: attributedPrefix, useAccentLinkColor: false, linkAction: { action in
                         if case let .tap(url) = action, let navigationController = interaction.getController()?.navigationController as? NavigationController {
                             context.sharedContext.openExternalUrl(context: context, urlContext: .generic, url: url, forceExternal: false, presentationData: presentationData, navigationController: navigationController, dismissInput: {})
                         }
@@ -559,11 +651,69 @@ func infoItems(
                 }
             }
         }
+        // MARK: NAGRAM — 资料页账号信息(仅个人资料)
+        let nagramLanguageCode = presentationData.strings.baseLanguageCode
+        var nagramAccountInfoTextComponents: [String] = []
+        var nagramAccountInfoCopyItems: [PeerInfoNagramAccountInfoCopyItem] = []
+        if NagramSettings.shared.showProfileId {
+            let profileId = "\(user.id.id._internalGetInt64Value())"
+            nagramAccountInfoTextComponents.append(profileId)
+            nagramAccountInfoCopyItems.append(PeerInfoNagramAccountInfoCopyItem(
+                title: ngI18n("Nagram.AccountInfo.CopyId", nagramLanguageCode),
+                value: profileId
+            ))
+        }
+        if NagramSettings.shared.showDC, let smallProfileImage = user.smallProfileImage, let cloudResource = smallProfileImage.resource as? CloudPeerPhotoSizeMediaResource {
+            let dataCenter = "DC\(cloudResource.datacenterId)"
+            nagramAccountInfoTextComponents.append(dataCenter)
+            nagramAccountInfoCopyItems.append(PeerInfoNagramAccountInfoCopyItem(
+                title: ngI18n("Nagram.AccountInfo.CopyDC", nagramLanguageCode),
+                value: dataCenter
+            ))
+        }
+        if NagramSettings.shared.showRegDate {
+            let fallbackRegistrationDate = (data.cachedData as? CachedUserData)?.peerStatusSettings?.registrationDate
+            let registrationDateText = nagramRegistrationDateDisplayText(
+                userId: user.id.id._internalGetInt64Value(),
+                fallbackRegistrationDate: fallbackRegistrationDate,
+                presentationData: presentationData
+            )
+            nagramAccountInfoTextComponents.append(registrationDateText.displayText)
+            if let copyText = registrationDateText.copyText {
+                nagramAccountInfoCopyItems.append(PeerInfoNagramAccountInfoCopyItem(
+                    title: ngI18n("Nagram.AccountInfo.CopyRegDate", nagramLanguageCode),
+                    value: copyText
+                ))
+            }
+        }
+        if !nagramAccountInfoTextComponents.isEmpty {
+            let nagramAccountInfoContextAction: ((ASDisplayNode, ContextGesture?, CGPoint?) -> Void)?
+            if nagramAccountInfoCopyItems.isEmpty {
+                nagramAccountInfoContextAction = nil
+            } else {
+                nagramAccountInfoContextAction = { sourceNode, gesture, _ in
+                    interaction.openNagramAccountInfoContextMenu(nagramAccountInfoCopyItems, sourceNode, gesture)
+                }
+            }
+            items[.nagram]!.append(PeerInfoScreenLabeledValueItem(
+                id: 0,
+                label: ngI18n("Nagram.AccountInfo", nagramLanguageCode),
+                text: nagramAccountInfoTextComponents.joined(separator: " · "),
+                textColor: .primary,
+                action: nil,
+                contextAction: nagramAccountInfoContextAction,
+                requestLayout: { _ in
+                    interaction.requestLayout(false)
+                }
+            ))
+        }
+        // MARK: NAGRAM — 共同群里的近期发言
+        if NagramSettings.shared.showCommonGroupMessages && !isMyProfile && data.groupsInCommon != nil, let commonGroupCount = (data.cachedData as? CachedUserData)?.commonGroupCount, commonGroupCount > 0 {
+            items[.nagram]!.append(PeerInfoScreenDisclosureItem(id: 1, label: .text("\(commonGroupCount)"), text: ngI18n("Nagram.CommonGroupMessages", nagramLanguageCode), action: {
+                interaction.openNagramCommonGroupMessages()
+            }))
+        }
     } else if case let .channel(channel) = data.peer {
-        // MARK: Swiftgram
-        idText = "-100" + String(channel.id.id._internalGetInt64Value())
-        let ItemSGRecentActions = 20
-        
         let ItemUsername = 1
         let ItemUsernameInfo = 2
         let ItemAbout = 3
@@ -696,7 +846,7 @@ func infoItems(
                 
                 if let aboutText = aboutText {
                     var enabledEntities = enabledPublicBioEntities
-                    if case .group = channel.info {
+                    if case .group = channel.info, !NagramSettings.shared.groupDescriptionExternalLinks { // MARK: NAGRAM — 群简介外部网址可点
                         enabledEntities = enabledPrivateBioEntities
                     }
                     items[currentPeerInfoSection]!.append(PeerInfoScreenLabeledValueItem(id: ItemAbout, label: presentationData.strings.Channel_Info_Description, text: aboutText, textColor: .primary, textBehavior: .multiLine(maxLines: 100, enabledEntities: enabledEntities), action: isMyProfile ? { node, _ in
@@ -707,21 +857,10 @@ func infoItems(
                 }
                 
                 if let verification = (data.cachedData as? CachedChannelData)?.verification {
-                    let description: String
-                    let descriptionString = verification.description
-                    let entities = generateTextEntities(descriptionString, enabledTypes: [.allUrl])
-                    if let entity = entities.first {
-                        let range = NSRange(location: entity.range.lowerBound, length: entity.range.upperBound - entity.range.lowerBound)
-                        let url = (descriptionString as NSString).substring(with: range)
-                        description = descriptionString.replacingOccurrences(of: url, with: "[\(url)](\(url))")
-                    } else {
-                        description = descriptionString
-                    }
-                    
                     let attributedPrefix = NSMutableAttributedString(string: "  ")
                     attributedPrefix.addAttribute(ChatTextInputAttributes.customEmoji, value: ChatTextInputTextCustomEmojiAttribute(interactivelySelectedFromPackId: nil, fileId: verification.iconFileId, file: nil), range: NSMakeRange(0, 1))
                     
-                    items[currentPeerInfoSection]!.append(PeerInfoScreenCommentItem(id: 800, text: description, attributedPrefix: attributedPrefix, useAccentLinkColor: false, linkAction: { action in
+                    items[currentPeerInfoSection]!.append(PeerInfoScreenCommentItem(id: 800, text: verification.description, entities: peerVerificationDescriptionEntities(verification), attributedPrefix: attributedPrefix, useAccentLinkColor: false, linkAction: { action in
                         if case let .tap(url) = action, let navigationController = interaction.getController()?.navigationController as? NavigationController {
                             context.sharedContext.openExternalUrl(context: context, urlContext: .generic, url: url, forceExternal: false, presentationData: presentationData, navigationController: navigationController, dismissInput: {})
                         }
@@ -746,7 +885,7 @@ func infoItems(
 
                 if case .broadcast = channel.info {
                     var canEditMembers = false
-                    if channel.adminRights != nil || channel.flags.contains(.isCreator) { // MARK: Swiftgram
+                    if channel.hasPermission(.banMembers) {
                         canEditMembers = true
                     }
                     if canEditMembers {
@@ -828,14 +967,6 @@ func infoItems(
                     items[section]!.append(PeerInfoScreenDisclosureItem(id: ItemEdit, label: .none, text: settingsTitle, icon: PresentationResourcesSettings.settings, action: {
                         interaction.openEditing()
                     }))
-     
-                    // MARK: Swiftgram
-                    if channel.hasPermission(.banMembers) || channel.flags.contains(.isCreator) {
-                        items[section]!.append(PeerInfoScreenDisclosureItem(id: ItemSGRecentActions, label: .none, text: presentationData.strings.Group_Info_AdminLog, icon: PresentationResourcesSettings.recentActions, action: {
-                            interaction.openRecentActions()
-                        }))
-                    }
-                    //
                 }
                 
                 if channel.hasPermission(.manageDirect), let personalChannel = data.personalChannel {
@@ -855,9 +986,6 @@ func infoItems(
             }
         }
     } else if case let .legacyGroup(group) = data.peer {
-        // MARK: Swiftgram
-        idText = String(group.id.id._internalGetInt64Value())
-         
         if let cachedData = data.cachedData as? CachedGroupData {
             let aboutText: String?
             if group.isFake {
@@ -871,7 +999,8 @@ func infoItems(
             }
             
             if let aboutText = aboutText {
-                items[currentPeerInfoSection]!.append(PeerInfoScreenLabeledValueItem(id: 0, label: presentationData.strings.Channel_Info_Description, text: aboutText, textColor: .primary, textBehavior: .multiLine(maxLines: 100, enabledEntities: enabledPrivateBioEntities), action: isMyProfile ? { node, _ in
+                // MARK: NAGRAM — 普通群简介外部网址可点
+                items[currentPeerInfoSection]!.append(PeerInfoScreenLabeledValueItem(id: 0, label: presentationData.strings.Channel_Info_Description, text: aboutText, textColor: .primary, textBehavior: .multiLine(maxLines: 100, enabledEntities: NagramSettings.shared.groupDescriptionExternalLinks ? enabledPublicBioEntities : enabledPrivateBioEntities), action: isMyProfile ? { node, _ in
                     bioContextAction(node, nil, nil)
                 } : nil, linkItemAction: bioLinkAction, contextAction: bioContextAction, requestLayout: { animated in
                     interaction.requestLayout(animated)
@@ -935,138 +1064,70 @@ func infoItems(
         }
     }
     
-    // MARK: Swiftgram
-    if showProfileId {
-        items[.swiftgram]!.append(PeerInfoScreenLabeledValueItem(id: sgItemId, label: "id: \(idText)", text: "", textColor: .primary, action: nil, longTapAction: { sourceNode in
-            interaction.openPeerInfoContextMenu(.copy(idText), sourceNode, nil)
-        }, requestLayout: { _ in
-            interaction.requestLayout(false)
-        }))
-        sgItemId += 1
+    // MARK: NAGRAM — 群组和频道资料页的 ID/DC，ID 用 Bot API 的格式(-100… / -…)
+    if let peer = data.peer, NagramSettings.shared.showProfileId || NagramSettings.shared.showDC {
+        var chatId: String?
+        var chatPhoto: TelegramMediaImageRepresentation?
+        switch peer {
+        case let .channel(channel):
+            chatId = "-100\(channel.id.id._internalGetInt64Value())"
+            chatPhoto = channel.smallProfileImage
+        case let .legacyGroup(group):
+            chatId = "-\(group.id.id._internalGetInt64Value())"
+            chatPhoto = group.smallProfileImage
+        default:
+            break
+        }
+        if let chatId {
+            let nagramLanguageCode = presentationData.strings.baseLanguageCode
+            var textComponents: [String] = []
+            var copyItems: [PeerInfoNagramAccountInfoCopyItem] = []
+            if NagramSettings.shared.showProfileId {
+                textComponents.append(chatId)
+                copyItems.append(PeerInfoNagramAccountInfoCopyItem(title: ngI18n("Nagram.AccountInfo.CopyId", nagramLanguageCode), value: chatId))
+            }
+            if NagramSettings.shared.showDC, let cloudResource = chatPhoto?.resource as? CloudPeerPhotoSizeMediaResource {
+                let dataCenter = "DC\(cloudResource.datacenterId)"
+                textComponents.append(dataCenter)
+                copyItems.append(PeerInfoNagramAccountInfoCopyItem(title: ngI18n("Nagram.AccountInfo.CopyDC", nagramLanguageCode), value: dataCenter))
+            }
+            if !textComponents.isEmpty {
+                items[.nagram]!.append(PeerInfoScreenLabeledValueItem(
+                    id: AnyHashable("nagram_chat_info"),
+                    label: ngI18n("Nagram.AccountInfo", nagramLanguageCode),
+                    text: textComponents.joined(separator: " · "),
+                    textColor: .primary,
+                    action: nil,
+                    contextAction: { sourceNode, gesture, _ in
+                        interaction.openNagramAccountInfoContextMenu(copyItems, sourceNode, gesture)
+                    },
+                    requestLayout: { _ in
+                        interaction.requestLayout(false)
+                    }
+                ))
+            }
+        }
     }
-    
-    if SGSimpleSettings.shared.showDC {
-        var dcId: Int? = nil
-//        var dcLocation: String = ""
-        var phoneCountryText = ""
-        
-        var dcLabel = ""
-        var dcText: String = ""
-        
-        if let cachedData = data.cachedData as? CachedUserData, let phoneCountry = cachedData.peerStatusSettings?.phoneCountry {
-            var countryName = ""
-            let countriesConfiguration = context.currentCountriesConfiguration.with { $0 }
-            if let country = countriesConfiguration.countries.first(where: { $0.id == phoneCountry }) {
-                countryName = country.localizedName ?? country.name
-            } else if phoneCountry == "FT" {
-                countryName = presentationData.strings.Chat_NonContactUser_AnonymousNumber
-            } else if phoneCountry == "TS" {
-                countryName = "Test"
-            }
-            phoneCountryText = emojiFlagForISOCountryCode(phoneCountry) + " " + countryName
-        }
-        if let peer = data.peer, let smallProfileImage = peer.smallProfileImage, let cloudResource = smallProfileImage.resource as? CloudPeerPhotoSizeMediaResource {
-            dcId = cloudResource.datacenterId
-            
-//            switch (dcId) {
-//                case 1:
-//                    dcLocation = "Miami"
-//                case 2:
-//                    dcLocation = "Amsterdam"
-//                case 3:
-//                    dcLocation = "Miami"
-//                case 4:
-//                    dcLocation = "Amsterdam"
-//                case 5:
-//                    dcLocation = "Singapore"
-//                default:
-//                    break
-//            }
-        }
-        
-        if let dcId = dcId {
-            dcLabel = "dc: \(dcId)"
-            if phoneCountryText.isEmpty {
-//                if !dcLocation.isEmpty {
-//                    dcLabel += " \(dcLocation)"
-//                }
-            } else {
-                dcText = "\(phoneCountryText)"
-            }
-        } else if !phoneCountryText.isEmpty {
-            dcLabel = "dc: ?"
-            dcText = phoneCountryText
-        }
 
-        if !dcText.isEmpty || !dcLabel.isEmpty {
-            items[.swiftgram]!.append(PeerInfoScreenLabeledValueItem(id: sgItemId, label: dcLabel, text: dcText, textColor: .primary, action: nil, longTapAction: { sourceNode in
-                interaction.openPeerInfoContextMenu(.aboutDC, sourceNode, nil)
-            }, requestLayout: { _ in
-                interaction.requestLayout(false)
-            }))
-            sgItemId += 1
-        }
-    }
-    
-    if SGSimpleSettings.shared.showCreationDate {
-        if let channelCreationTimestamp = data.channelCreationTimestamp {
-            let creationDateString = stringForDate(timestamp: channelCreationTimestamp, strings: presentationData.strings)
-            items[.swiftgram]!.append(PeerInfoScreenLabeledValueItem(id: sgItemId, label: i18n("Chat.Created", presentationData.strings.baseLanguageCode, creationDateString), text: "", action: nil, longTapAction: { sourceNode in
-                interaction.openPeerInfoContextMenu(.copy(creationDateString), sourceNode, nil)
-            }, requestLayout: { _ in
-                interaction.requestLayout(false)
-            }))
-            sgItemId += 1
-        }
-    }
-    
-    if let invitedAt = nearestChatParticipant.1 {
-        let joinedDateString = stringForDate(timestamp: invitedAt, strings: presentationData.strings)
-        items[.swiftgram]!.append(PeerInfoScreenLabeledValueItem(id: sgItemId, label: i18n("Chat.JoinedDateTitle", presentationData.strings.baseLanguageCode, nearestChatParticipant.0 ?? "chat") , text: joinedDateString, action: nil, longTapAction: { sourceNode in
-            interaction.openPeerInfoContextMenu(.copy(joinedDateString), sourceNode, nil)
-        }, requestLayout: { _ in
-            interaction.requestLayout(false)
+    // MARK: NAGRAM — 对话级增强，只影响当前聊天本地展示。
+    if isOpenedFromChat, let peer = data.peer {
+        let accountPeerId = context.account.peerId.toInt64()
+        let peerId = peer.id.toInt64()
+        let threadId = chatLocation.threadId
+        items[.nagram]!.append(PeerInfoScreenSwitchItem(id: AnyHashable("nagram_regex_filters_peer"), text: ngI18n("Nagram.RegexFilters.CurrentChat", presentationData.strings.baseLanguageCode), value: NagramSettings.shared.isRegexFilteringEnabled(peerId: peerId), toggled: { value in
+            NagramSettings.shared.setRegexFilteringEnabled(value, peerId: peerId)
         }))
-        sgItemId += 1
-    }
-    
-    if SGSimpleSettings.shared.showRegDate {
-        var regDateString = ""
-        if let cachedData = data.cachedData as? CachedUserData, let registrationDate = cachedData.peerStatusSettings?.registrationDate {
-            let components = registrationDate.components(separatedBy: ".")
-            if components.count == 2, let first = Int32(components[0]), let second = Int32(components[1]) {
-                let month = first - 1
-                let year = second - 1900
-                regDateString = stringForMonth(strings: presentationData.strings, month: month, ofYear: year)
+        items[.nagram]!.append(PeerInfoScreenSwitchItem(id: AnyHashable("nagram_auto_translate_peer"), text: ngI18n("Nagram.AutoTranslate.CurrentChat", presentationData.strings.baseLanguageCode), value: NagramSettings.shared.isAutoTranslateEnabled(accountPeerId: accountPeerId, peerId: peerId, threadId: threadId), toggled: { value in
+            NagramSettings.shared.setAutoTranslateEnabled(value, accountPeerId: accountPeerId, peerId: peerId, threadId: threadId)
+            let _ = updateChatTranslationStateInteractively(engine: context.engine, peerId: peer.id, threadId: threadId, { current in
+                return current?.withIsEnabled(value)
+            }).startStandalone()
+            if value {
+                let _ = context.engine.messages.togglePeerMessagesTranslationHidden(peerId: peer.id, hidden: false).startStandalone()
+                let _ = (chatTranslationState(context: context, peerId: peer.id, threadId: threadId) |> take(1)).startStandalone()
             }
-        }
-        if let regDate = data.regDate, regDateString.isEmpty {
-            let regTimestamp = Int32((regDate.from + regDate.to) / 2)
-            switch (context.currentAppConfiguration.with { $0 }.sgWebSettings.global.regdateFormat) {
-                case "year":
-                    regDateString = stringForDateWithoutDayAndMonth(date: Date(timeIntervalSince1970: Double(regTimestamp)), strings: presentationData.strings)
-                case "month":
-                    regDateString = stringForDateWithoutDay(date: Date(timeIntervalSince1970: Double(regTimestamp)), strings: presentationData.strings)
-                default:
-                    regDateString = stringForDate(timestamp: regTimestamp, strings: presentationData.strings)
-            }
-        }
-        if !regDateString.isEmpty {
-            items[.swiftgram]!.append(PeerInfoScreenLabeledValueItem(id: sgItemId, label: i18n("Chat.RegDate", presentationData.strings.baseLanguageCode), text: regDateString, action: nil, longTapAction: { sourceNode in
-                interaction.openPeerInfoContextMenu(.copy(regDateString), sourceNode, nil)
-            }, requestLayout: { _ in
-                interaction.requestLayout(false)
-            }))
-            sgItemId += 1
-        }
-    }
-    if isMutualContact {
-        items[.swiftgram]!.append(PeerInfoScreenLabeledValueItem(id: sgItemId, label: i18n("MutualContact.Label", presentationData.strings.baseLanguageCode), text: "", action: nil, longTapAction: { _ in }, requestLayout: { _ in
-            interaction.requestLayout(false)
         }))
-        sgItemId += 1
     }
-    
     
     var result: [(AnyHashable, [PeerInfoScreenItem])] = []
     for section in InfoSection.allCases {
@@ -1097,6 +1158,8 @@ func editingItems(data: PeerInfoScreenData?, boostStatus: ChannelBoostStatus?, s
     for section in Section.allCases {
         items[section] = []
     }
+
+    let welcomeMessagesLabel: PeerInfoScreenDisclosureItem.Label = .text(data?.firstWelcomeMessageText ?? presentationData.strings.WelcomeMessages_Off)
     
     if let data = data {
         if case let .user(user) = data.peer {
@@ -1296,10 +1359,11 @@ func editingItems(data: PeerInfoScreenData?, boostStatus: ChannelBoostStatus?, s
                 let ItemAddToCommunityInfo = 17
                 let ItemCommunity = 18
                 let ItemRemoveFromCommunity = 19
+                let ItemWelcomeMessages = 20
                 
                 let isCreator = channel.flags.contains(.isCreator)
-                
-                if isCreator {
+
+                if channel.hasPermission(.changeInfo) {
                     let linkText: String
                     if let _ = channel.addressName {
                         linkText = presentationData.strings.Channel_Setup_TypePublic
@@ -1323,7 +1387,7 @@ func editingItems(data: PeerInfoScreenData?, boostStatus: ChannelBoostStatus?, s
                     }))
                 }
                 
-                if isCreator || (channel.adminRights?.rights.contains(.canChangeInfo) == true) {
+                if channel.hasPermission(.changeInfo) {
                     let discussionGroupTitle: String
                     if let _ = data.cachedData as? CachedChannelData {
                         if let peer = data.linkedDiscussionPeer {
@@ -1344,7 +1408,7 @@ func editingItems(data: PeerInfoScreenData?, boostStatus: ChannelBoostStatus?, s
                     }))
                 }
                 
-                if isCreator || (channel.adminRights?.rights.contains(.canChangeInfo) == true) {
+                if channel.hasPermission(.changeInfo) {
                     let label: String
                     if let cachedData = data.cachedData as? CachedChannelData, case let .known(reactionSettings) = cachedData.reactionSettings {
                         switch reactionSettings.allowedReactions {
@@ -1372,7 +1436,13 @@ func editingItems(data: PeerInfoScreenData?, boostStatus: ChannelBoostStatus?, s
                     }))
                 }
                 
-                if isCreator || (channel.adminRights?.rights.contains(.canChangeInfo) == true) {
+                if channel.hasPermission(.manageWelcomeMessages) {
+                    items[.peerSettings]!.append(PeerInfoScreenDisclosureItem(id: ItemWelcomeMessages, label: welcomeMessagesLabel, text: presentationData.strings.GroupInfo_WelcomeMessages, icon: PresentationResourcesSettings.welcome, action: {
+                        interaction.editingOpenWelcomeMessages()
+                    }))
+                }
+
+                if channel.hasPermission(.changeInfo) {
                     var colors: [PeerNameColors.Colors] = []
                     if let nameColor = channel.nameColor.flatMap({ context.peerNameColors.get($0, dark: presentationData.theme.overallDarkAppearance) }) {
                         colors.append(nameColor)
@@ -1404,7 +1474,7 @@ func editingItems(data: PeerInfoScreenData?, boostStatus: ChannelBoostStatus?, s
                     }))
                 }
                 
-                if isCreator || (channel.adminRights?.rights.contains(.canChangeInfo) == true) {
+                if channel.hasPermission(.changeInfo) {
                     let labelString: NSAttributedString
                     if channel.linkedMonoforumId != nil {
                         if case let .channel(monoforumPeer) = data.linkedMonoforumPeer {
@@ -1461,7 +1531,7 @@ func editingItems(data: PeerInfoScreenData?, boostStatus: ChannelBoostStatus?, s
                 }
                 
                 var canEditMembers = false
-                if /*channel.hasPermission(.banMembers) &&*/ (channel.adminRights != nil || channel.flags.contains(.isCreator)) { // MARK: Swiftgram
+                if channel.hasPermission(.banMembers) && (channel.adminRights != nil || channel.flags.contains(.isCreator)) {
                     canEditMembers = true
                 }
                 if canEditMembers {
@@ -1581,6 +1651,7 @@ func editingItems(data: PeerInfoScreenData?, boostStatus: ChannelBoostStatus?, s
                 let ItemAddToCommunityInfo = 121
                 let ItemCommunity = 122
                 let ItemRemoveFromCommunity = 123
+                let ItemWelcomeMessages = 124
                 
                 let isCreator = channel.flags.contains(.isCreator)
                 let isPublic = channel.addressName != nil
@@ -1690,7 +1761,13 @@ func editingItems(data: PeerInfoScreenData?, boostStatus: ChannelBoostStatus?, s
                         }
                     }
                     
-                    if isCreator || channel.adminRights?.rights.contains(.canChangeInfo) == true {
+                    if channel.hasPermission(.manageWelcomeMessages) {
+                        items[.peerDataSettings]!.append(PeerInfoScreenDisclosureItem(id: ItemWelcomeMessages, label: welcomeMessagesLabel, text: presentationData.strings.GroupInfo_WelcomeMessages, icon: PresentationResourcesSettings.welcome, action: {
+                            interaction.editingOpenWelcomeMessages()
+                        }))
+                    }
+
+                    if channel.hasPermission(.changeInfo) {
                         var colors: [PeerNameColors.Colors] = []
                         if let nameColor = channel.nameColor.flatMap({ context.peerNameColors.get($0, dark: presentationData.theme.overallDarkAppearance) }) {
                             colors.append(nameColor)
@@ -1710,7 +1787,7 @@ func editingItems(data: PeerInfoScreenData?, boostStatus: ChannelBoostStatus?, s
                             interaction.editingOpenNameColorSetup()
                         }))
                     }
-                    
+
                     if (isCreator || (channel.adminRights != nil && channel.hasPermission(.banMembers))) && cachedData.peerGeoLocation == nil, !isPublic, case .known(nil) = cachedData.linkedDiscussionPeerId, !channel.isForumOrMonoForum {
                         items[.peerPublicSettings]!.append(PeerInfoScreenDisclosureItem(id: ItemPreHistory, label: .text(cachedData.flags.contains(.preHistoryEnabled) ? presentationData.strings.GroupInfo_GroupHistoryVisible : presentationData.strings.GroupInfo_GroupHistoryHidden), text: presentationData.strings.GroupInfo_GroupHistoryShort, icon: PresentationResourcesSettings.chatHistory, action: {
                             interaction.editingOpenPreHistorySetup()
@@ -1849,8 +1926,10 @@ func editingItems(data: PeerInfoScreenData?, boostStatus: ChannelBoostStatus?, s
             let ItemTopicsText = 109
             let ItemAddToCommunity = 110
             let ItemAddToCommunityInfo = 111
+            let ItemWelcomeMessages = 112
             
             var canViewAdminsAndBanned = false
+            let canManageWelcomeMessages = group.hasPermission(.manageWelcomeMessages)
             
             if case .creator = group.role {
                 if let cachedData = data.cachedData as? CachedGroupData {
@@ -1924,22 +2003,24 @@ func editingItems(data: PeerInfoScreenData?, boostStatus: ChannelBoostStatus?, s
                 
                 canViewAdminsAndBanned = true
             } else if case let .admin(rights, _) = group.role {
-                let label: String
-                if let cachedData = data.cachedData as? CachedGroupData, case let .known(reactionSettings) = cachedData.reactionSettings {
-                    switch reactionSettings.allowedReactions {
-                    case .all:
-                        label = presentationData.strings.PeerInfo_LabelAllReactions
-                    case .empty:
-                        label = presentationData.strings.PeerInfo_ReactionsDisabled
-                    case let .limited(reactions):
-                        label = "\(reactions.count)"
+                if rights.rights.contains(.canChangeInfo) {
+                    let label: String
+                    if let cachedData = data.cachedData as? CachedGroupData, case let .known(reactionSettings) = cachedData.reactionSettings {
+                        switch reactionSettings.allowedReactions {
+                        case .all:
+                            label = presentationData.strings.PeerInfo_LabelAllReactions
+                        case .empty:
+                            label = presentationData.strings.PeerInfo_ReactionsDisabled
+                        case let .limited(reactions):
+                            label = "\(reactions.count)"
+                        }
+                    } else {
+                        label = ""
                     }
-                } else {
-                    label = ""
+                    items[.peerSettings]!.append(PeerInfoScreenDisclosureItem(id: ItemReactions, label: .text(label), text: presentationData.strings.PeerInfo_Reactions, icon: PresentationResourcesSettings.reactions, action: {
+                        interaction.editingOpenReactionsSetup()
+                    }))
                 }
-                items[.peerSettings]!.append(PeerInfoScreenDisclosureItem(id: ItemReactions, label: .text(label), text: presentationData.strings.PeerInfo_Reactions, icon: PresentationResourcesSettings.reactions, action: {
-                    interaction.editingOpenReactionsSetup()
-                }))
                 
                 if rights.rights.contains(.canInviteUsers) {
                     let invitesText: String
@@ -1955,6 +2036,12 @@ func editingItems(data: PeerInfoScreenData?, boostStatus: ChannelBoostStatus?, s
                 }
                 
                 canViewAdminsAndBanned = true
+            }
+
+            if canManageWelcomeMessages {
+                items[.peerSettings]!.append(PeerInfoScreenDisclosureItem(id: ItemWelcomeMessages, label: welcomeMessagesLabel, text: presentationData.strings.GroupInfo_WelcomeMessages, icon: PresentationResourcesSettings.welcome, action: {
+                    interaction.editingOpenWelcomeMessages()
+                }))
             }
             
             if canViewAdminsAndBanned {

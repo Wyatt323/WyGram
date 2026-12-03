@@ -1,8 +1,6 @@
-diff --git a/apple/internal/ios_rules.bzl b/apple/internal/ios_rules.bzl
-index e020315..349a473 100644
 --- a/apple/internal/ios_rules.bzl
 +++ b/apple/internal/ios_rules.bzl
-@@ -438,7 +438,7 @@ def _ios_application_impl(ctx):
+@@ -449,7 +449,7 @@
          ),
      )
  
@@ -11,7 +9,7 @@ index e020315..349a473 100644
          processor_partials.append(
              partials.provisioning_profile_partial(
                  actions = actions,
-@@ -773,7 +773,7 @@ def _ios_app_clip_impl(ctx):
+@@ -792,7 +792,7 @@
          ),
      ]
  
@@ -20,7 +18,7 @@ index e020315..349a473 100644
          processor_partials.append(
              partials.provisioning_profile_partial(
                  actions = actions,
-@@ -1401,7 +1401,7 @@ def _ios_extension_impl(ctx):
+@@ -1430,7 +1430,7 @@
          ),
      ]
  
@@ -29,7 +27,7 @@ index e020315..349a473 100644
          processor_partials.append(
              partials.provisioning_profile_partial(
                  actions = actions,
-@@ -2067,7 +2067,7 @@ def _ios_imessage_application_impl(ctx):
+@@ -2101,7 +2101,7 @@
          ),
      ]
  
@@ -38,7 +36,7 @@ index e020315..349a473 100644
          processor_partials.append(
              partials.provisioning_profile_partial(
                  actions = actions,
-@@ -2328,7 +2328,7 @@ def _ios_imessage_extension_impl(ctx):
+@@ -2364,7 +2364,7 @@
          ),
      ]
  
@@ -47,7 +45,7 @@ index e020315..349a473 100644
          processor_partials.append(
              partials.provisioning_profile_partial(
                  actions = actions,
-@@ -2533,7 +2533,7 @@ def _ios_sticker_pack_extension_impl(ctx):
+@@ -2571,7 +2571,7 @@
          ),
      ]
  

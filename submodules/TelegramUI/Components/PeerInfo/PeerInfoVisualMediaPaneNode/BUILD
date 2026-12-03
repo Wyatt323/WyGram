@@ -1,4 +1,4 @@
-load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library")
+load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library", "swift_test")
 
 swift_library(
     name = "PeerInfoVisualMediaPaneNode",
@@ -10,10 +10,12 @@ swift_library(
         "-warnings-as-errors",
     ],
     deps = [
+        "//Nagram/SensitiveMedia:NagramSensitiveMedia", # MARK: NAGRAM
+        "//Nagram/Settings:NagramSettings", # MARK: NAGRAM
+        "//Nagram/SettingsSignal:NagramSettingsSignal", # MARK: NAGRAM
         "//submodules/SSignalKit/SwiftSignalKit",
         "//submodules/AsyncDisplayKit",
         "//submodules/TelegramCore",
-        "//submodules/Postbox",
         "//submodules/TelegramPresentationData",
         "//submodules/AccountContext",
         "//submodules/ContextUI",
@@ -61,8 +63,21 @@ swift_library(
         "//submodules/TelegramUI/Components/EmojiTextAttachmentView",
         "//submodules/TelegramUI/Components/PeerInfo/CollectionTabItemComponent",
         "//submodules/TelegramUI/Components/EdgeEffect",
+        "//submodules/TelegramUI/Components/DustEffect",
+        "//submodules/TelegramUI/Components/MediaGrid",
     ],
     visibility = [
         "//visibility:public",
+    ],
+)
+
+swift_test(
+    name = "MediaGridPaneDecisionsTests",
+    srcs = [
+        "Sources/MediaGridPaneDecisions.swift",
+        "Tests/MediaGridPaneDecisionsTests.swift",
+    ],
+    copts = [
+        "-warnings-as-errors",
     ],
 )

@@ -1,7 +1,7 @@
 import Foundation
 import UIKit
 import SwiftSignalKit
-import SGAppGroupIdentifier
+import WyGramSupport
 
 // Shells expose the same readiness/lock/activity signals. They contain no
 // Telegram accounts and do not replace the receiver's control flow.

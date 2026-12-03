@@ -1,9 +1,67 @@
 import XCTest
+import UIKit
+import NagramSettings // MARK: NAGRAM
 import TelegramCore
 import Postbox
 @testable import TextFormat
 
 final class ChatInputContentConversionTests: XCTestCase {
+
+    // MARK: NAGRAM
+    func test_normalizeChatInputTextLineBreaks_preservesAttributes() {
+        let input = NSMutableAttributedString(string: "a\rb\u{0085}c\u{2028}d\u{2029}e\r\nf")
+        input.addAttribute(ChatTextInputAttributes.bold, value: true as NSNumber, range: NSRange(location: 1, length: 7))
+
+        let output = nagramNormalizeTextInputLineBreaks(input)
+
+        XCTAssertEqual(output.string, "a\nb\nc\nd\ne\r\nf")
+        XCTAssertNotNil(output.attribute(ChatTextInputAttributes.bold, at: 1, effectiveRange: nil))
+        XCTAssertNotNil(output.attribute(ChatTextInputAttributes.bold, at: 7, effectiveRange: nil))
+    }
+
+    func test_normalizeChatInputTextLineBreaks_keepsStandardLineFeeds() {
+        let input = NSAttributedString(string: "a\n\nb")
+
+        XCTAssertTrue(nagramNormalizeTextInputLineBreaks(input) === input)
+    }
+
+    /// End-to-end guard for the LIVE legacy composer path: after `setInputContent` sets the field's
+    /// `attributedText = attributedString(from: content)`, the field runs `refreshChatTextInputAttributes`
+    /// (→ `refreshBlockQuotes`) as decoration. This verifies that a one-blockQuote multi-line quote's single
+    /// contiguous `.block` run SURVIVES that decoration (does not re-split at the interior newline), which is
+    /// what determines the number of on-screen quote boxes.
+    func test_liveDecoration_multiLineQuote_staysOneContiguousBlock() {
+        // What `attributedString(from: .blockQuote([para AAA, para BBB]))` produces: "AAA\nBBB" with ONE
+        // `.block` object over the whole range (interior "\n" included).
+        let content = ChatInputContent(blocks: [
+            .blockQuote(ChatInputBlockQuote(
+                content: ChatInputContent(blocks: [
+                    .paragraph(ChatInputParagraph(style: .body, runs: [ChatInputRun(text: "AAA")])),
+                    .paragraph(ChatInputParagraph(style: .body, runs: [ChatInputRun(text: "BBB")])),
+                ]),
+                collapsed: false))
+        ])
+        let textView = UITextView()
+        textView.attributedText = attributedString(from: content)
+
+        refreshChatTextInputAttributes(
+            context: NSObject(),
+            textView: textView,
+            primaryTextColor: .black,
+            accentTextColor: .blue,
+            baseFontSize: 17.0,
+            spoilersRevealed: false,
+            availableEmojis: Set(),
+            emojiViewProvider: nil,
+            makeCollapsedQuoteAttachment: nil)
+
+        XCTAssertEqual(textView.textStorage.string, "AAA\nBBB")
+        var ranges: [NSRange] = []
+        textView.textStorage.enumerateAttribute(ChatTextInputAttributes.block, in: NSRange(location: 0, length: textView.textStorage.length), options: []) { value, range, _ in
+            if let v = value as? ChatTextInputTextQuoteAttribute, case .quote = v.kind { ranges.append(range) }
+        }
+        XCTAssertEqual(ranges, [NSRange(location: 0, length: 7)], "decoration must keep ONE contiguous quote box, not two")
+    }
 
     // MARK: - Task 4: attributedString(from:)
 
@@ -15,6 +73,28 @@ final class ChatInputContentConversionTests: XCTestCase {
         let s = attributedString(from: content)
         XCTAssertEqual(s.string, "Hi")
         XCTAssertNotNil(s.attribute(ChatTextInputAttributes.bold, at: 0, effectiveRange: nil))
+    }
+
+    func test_attributedString_renderListMarkers_prependsBulletAndNumberText() {
+        let content = ChatInputContent(blocks: [
+            .paragraph(ChatInputParagraph(style: .body, list: ChatInputListMembership(marker: .bullet, level: 0), runs: [ChatInputRun(text: "First")])),
+            .paragraph(ChatInputParagraph(style: .body, list: ChatInputListMembership(marker: .bullet, level: 0), runs: [ChatInputRun(text: "Second")])),
+            .paragraph(ChatInputParagraph(style: .body, list: ChatInputListMembership(marker: .ordered, level: 0), runs: [ChatInputRun(text: "One")])),
+            .paragraph(ChatInputParagraph(style: .body, list: ChatInputListMembership(marker: .ordered, level: 0), runs: [ChatInputRun(text: "Two")])),
+        ])
+        // Default (unchanged legacy behavior): list membership is ignored, markers not rendered.
+        XCTAssertEqual(attributedString(from: content).string, "First\nSecond\nOne\nTwo")
+        // Opt-in: markers rendered as literal text (bullet, then a fresh 1./2. ordered run).
+        XCTAssertEqual(attributedString(from: content, renderListMarkers: true).string, "• First\n• Second\n1. One\n2. Two")
+    }
+
+    func test_attributedString_renderListMarkers_orderedResetsAfterNonListParagraph() {
+        let content = ChatInputContent(blocks: [
+            .paragraph(ChatInputParagraph(style: .body, list: ChatInputListMembership(marker: .ordered, level: 0), runs: [ChatInputRun(text: "A")])),
+            .paragraph(ChatInputParagraph(style: .body, runs: [ChatInputRun(text: "gap")])),
+            .paragraph(ChatInputParagraph(style: .body, list: ChatInputListMembership(marker: .ordered, level: 0), runs: [ChatInputRun(text: "B")])),
+        ])
+        XCTAssertEqual(attributedString(from: content, renderListMarkers: true).string, "1. A\ngap\n1. B")
     }
 
     func test_attributedString_blocksJoinedByNewline_andCodeContiguous() {
@@ -54,10 +134,106 @@ final class ChatInputContentConversionTests: XCTestCase {
         }
         XCTAssertEqual(ranges, [NSRange(location: 2, length: 3)], "blockQuote must emit as one contiguous range incl. the interior newline")
         XCTAssertEqual(objects.count, 1, "the whole blockQuote emits one attribute object")
-        // Note: the NSAttributedString → model round-trip is LOSSY for a multi-paragraph blockQuote: the plain-text
-        // projection ("a\nb") is split back into two paragraph ranges, each becoming its own single-paragraph
-        // `.blockQuote`, so the inverse has two `.blockQuote` blocks instead of one multi-paragraph `.blockQuote`.
-        // This is documented lossy behavior of the legacy NSAttributedString path.
+        // The inverse round-trip is lossless: the one contiguous `.block` range parses back to a single
+        // multi-paragraph `.blockQuote` (see `test_chatInputContent_contiguousMultiLineQuote_mapsToSingleBlockQuote`
+        // and `test_modelRoundTrip_identity_multiParagraphBlockQuote`).
+        // MARK: NAGRAM — the inverse keeps the multi-paragraph blockQuote whole (#I0033).
+        XCTAssertEqual(chatInputContent(from: s), content)
+    }
+
+    // MARK: NAGRAM — #I0033: one quote attribute spanning several lines parses to ONE `.blockQuote`.
+    func test_chatInputContent_multiLineQuoteAttr_mapsToOneBlockQuote() {
+        let s = NSMutableAttributedString(string: "before\nq1\nq2\n\nq3\nafter")
+        // "before"=[0,6] \n=6 "q1"=[7,2] \n=9 "q2"=[10,2] \n=12 \n=13 "q3"=[14,2] \n=16 "after"=[17,5]
+        s.addAttribute(ChatTextInputAttributes.block,
+            value: ChatTextInputTextQuoteAttribute(kind: .quote, isCollapsed: false),
+            range: NSRange(location: 7, length: 9))
+
+        let parsed = chatInputContent(from: s)
+        XCTAssertEqual(parsed, ChatInputContent(blocks: [
+            .paragraph(ChatInputParagraph(style: .body, runs: [ChatInputRun(text: "before")])),
+            .blockQuote(ChatInputBlockQuote(
+                content: ChatInputContent(blocks: [
+                    .paragraph(ChatInputParagraph(style: .body, runs: [ChatInputRun(text: "q1")])),
+                    .paragraph(ChatInputParagraph(style: .body, runs: [ChatInputRun(text: "q2")])),
+                    .paragraph(ChatInputParagraph(style: .body, runs: [])),
+                    .paragraph(ChatInputParagraph(style: .body, runs: [ChatInputRun(text: "q3")])),
+                ]),
+                collapsed: false)),
+            .paragraph(ChatInputParagraph(style: .body, runs: [ChatInputRun(text: "after")])),
+        ]))
+
+        let back = attributedString(from: parsed)
+        XCTAssertEqual(back.string, s.string)
+        var ranges: [NSRange] = []
+        back.enumerateAttribute(ChatTextInputAttributes.block, in: NSRange(location: 0, length: back.length), options: []) { value, range, _ in
+            if let v = value as? ChatTextInputTextQuoteAttribute, case .quote = v.kind {
+                ranges.append(range)
+            }
+        }
+        XCTAssertEqual(ranges, [NSRange(location: 7, length: 9)], "the quote stays one contiguous range")
+        XCTAssertEqual(chatInputContent(from: back), parsed, "the round-trip is stable")
+
+        let quoteEntityRanges = generateChatInputTextEntities(back).compactMap { entity -> Range<Int>? in
+            if case .BlockQuote = entity.type {
+                return entity.range
+            }
+            return nil
+        }
+        XCTAssertEqual(quoteEntityRanges, [7 ..< 16], "the message carries a single blockquote entity")
+    }
+
+    // MARK: NAGRAM — a quoted trailing "\n" does not pull the empty last line into the quote.
+    func test_chatInputContent_quoteAttrWithTrailingNewline_keepsLastLineOutside() {
+        let s = NSMutableAttributedString(string: "q1\n")
+        s.addAttribute(ChatTextInputAttributes.block,
+            value: ChatTextInputTextQuoteAttribute(kind: .quote, isCollapsed: false),
+            range: NSRange(location: 0, length: 3))
+
+        XCTAssertEqual(chatInputContent(from: s), ChatInputContent(blocks: [
+            .blockQuote(ChatInputBlockQuote(
+                content: ChatInputContent(blocks: [.paragraph(ChatInputParagraph(style: .body, runs: [ChatInputRun(text: "q1")]))]),
+                collapsed: false)),
+            .paragraph(ChatInputParagraph(style: .body, runs: [])),
+        ]))
+    }
+
+    /// The BUG regression guard: a single `.block`/.quote object spanning an interior "\n" (how the legacy
+    /// UITextView represents a multi-line quote) must parse to ONE multi-paragraph `.blockQuote`, not one
+    /// `.blockQuote` per line. Previously the per-"\n" split fragmented it, so a save/restore round-trip
+    /// (persisted `content`) turned one quote into several.
+    func test_chatInputContent_contiguousMultiLineQuote_mapsToSingleBlockQuote() {
+        let s = NSMutableAttributedString(string: "AAA\nBBB")
+        s.addAttribute(ChatTextInputAttributes.block,
+            value: ChatTextInputTextQuoteAttribute(kind: .quote, isCollapsed: false),
+            range: NSRange(location: 0, length: 7))
+        let parsed = chatInputContent(from: s)
+        XCTAssertEqual(parsed.blocks.count, 1, "one contiguous quote run → one blockQuote")
+        guard case let .blockQuote(bq) = parsed.blocks[0] else { XCTFail("expected a blockQuote"); return }
+        XCTAssertFalse(bq.collapsed)
+        XCTAssertEqual(bq.content.blocks.count, 2, "the interior newline becomes two inner paragraphs")
+        // And the projection back emits a SINGLE contiguous quote range (one box), not two.
+        let back = attributedString(from: parsed)
+        XCTAssertEqual(back.string, "AAA\nBBB")
+        var ranges: [NSRange] = []
+        back.enumerateAttribute(ChatTextInputAttributes.block, in: NSRange(location: 0, length: back.length), options: []) { value, range, _ in
+            if let v = value as? ChatTextInputTextQuoteAttribute, case .quote = v.kind { ranges.append(range) }
+        }
+        XCTAssertEqual(ranges, [NSRange(location: 0, length: 7)], "one quote box, not two")
+    }
+
+    /// A multi-paragraph `.blockQuote` now survives the NSAttributedString round-trip unchanged (was lossy).
+    func test_modelRoundTrip_identity_multiParagraphBlockQuote() {
+        let content = ChatInputContent(blocks: [
+            .paragraph(ChatInputParagraph(style: .body, runs: [ChatInputRun(text: "x")])),
+            .blockQuote(ChatInputBlockQuote(
+                content: ChatInputContent(blocks: [
+                    .paragraph(ChatInputParagraph(style: .body, runs: [ChatInputRun(text: "a")])),
+                    .paragraph(ChatInputParagraph(style: .body, runs: [ChatInputRun(text: "b")])),
+                ]),
+                collapsed: false)),
+        ])
+        XCTAssertEqual(chatInputContent(from: attributedString(from: content)), content)
     }
 
     /// Per-line `.quote`-attributed spans map to separate `.blockQuote` blocks on parse (Task 16b). The resulting
@@ -178,6 +354,61 @@ final class ChatInputContentConversionTests: XCTestCase {
         ])
     }
 
+    /// One EMPTY line between two carved blocks (quotes, code) round-trips through the chat currency.
+    /// The decoder emitted nothing for a gap of exactly one separator, so editing a sent `"A\n\nB"`
+    /// (a quote each side) reopened as `[A] [B]` (composer harness p20). Two lines, a leading line,
+    /// and a line before a paragraph were already right and are pinned beside it.
+    func test_chatCurrencyRoundTrip_oneEmptyLineBetweenCarvedBlocks() {
+        func quote(_ text: String) -> ChatInputBlock {
+            .blockQuote(ChatInputBlockQuote(content: ChatInputContent(blocks: [.paragraph(ChatInputParagraph(style: .body, runs: [ChatInputRun(text: text)]))]), collapsed: false))
+        }
+        func code(_ text: String) -> ChatInputBlock { .code(ChatInputCode(language: nil, runs: [ChatInputRun(text: text)])) }
+        let blank = ChatInputBlock.paragraph(ChatInputParagraph(style: .body, runs: []))
+        let paragraph = ChatInputBlock.paragraph(ChatInputParagraph(style: .body, runs: [ChatInputRun(text: "P")]))
+        let cases: [[ChatInputBlock]] = [
+            [quote("A"), blank, quote("B")],
+            [code("x"), blank, code("y")],
+            [quote("A"), blank, code("y")],
+            [quote("A"), blank, blank, quote("B")],
+            [quote("A"), blank, paragraph],
+            [blank, quote("B")],
+            [quote("A"), quote("B")],
+            [code("x"), code("y")],
+        ]
+        for blocks in cases {
+            let content = ChatInputContent(blocks: blocks)
+            XCTAssertEqual(chatInputContent(from: attributedString(from: content)), content, "\(attributedString(from: content).string.debugDescription)")
+        }
+    }
+
+    /// An EMPTY LAST LINE after a carved block (code, quote) round-trips. The decoder consumed the line
+    /// break after the last block as its separator and then found nothing after it, so `"abc\n"` read
+    /// back as `[code "abc"]`: the legacy composer, which echoes the model back into its text view,
+    /// wrote `"abc"` outside UIKit's undo stack and the next Undo raised `NSRangeException` (composer
+    /// harness, `HarnessLegacyDeleteLineAfterBlockUndoTests`).
+    func test_chatCurrencyRoundTrip_emptyLastLineAfterACarvedBlock() {
+        func quote(_ text: String) -> ChatInputBlock {
+            .blockQuote(ChatInputBlockQuote(content: ChatInputContent(blocks: [.paragraph(ChatInputParagraph(style: .body, runs: [ChatInputRun(text: text)]))]), collapsed: false))
+        }
+        func code(_ text: String) -> ChatInputBlock { .code(ChatInputCode(language: nil, runs: [ChatInputRun(text: text)])) }
+        let blank = ChatInputBlock.paragraph(ChatInputParagraph(style: .body, runs: []))
+        let cases: [[ChatInputBlock]] = [
+            [code("abc"), blank],
+            [quote("abc"), blank],
+            [code("abc"), blank, blank],
+            [quote("A"), blank, code("abc"), blank],
+        ]
+        for blocks in cases {
+            let content = ChatInputContent(blocks: blocks)
+            let text = attributedString(from: content)
+            XCTAssertEqual(chatInputContent(from: text), content, "\(text.string.debugDescription)")
+            XCTAssertEqual(content.plainText, text.string)
+        }
+        // Control: a block that ENDS the text is not followed by an empty line.
+        let codeOnly = ChatInputContent(blocks: [code("abc")])
+        XCTAssertEqual(chatInputContent(from: attributedString(from: codeOnly)), codeOnly)
+    }
+
     func test_plainText_matchesAttributedStringString() {
         let content = richFixture()
         XCTAssertEqual(content.plainText, attributedString(from: content).string)
@@ -275,6 +506,77 @@ final class ChatInputContentConversionTests: XCTestCase {
             .paragraph(ChatInputParagraph(style: .body, runs: [ChatInputRun(text: "after")])),
         ])
         XCTAssertEqual(chatInputContent(from: attributedString(from: content)), content)
+    }
+
+    // MARK: NAGRAM — a collapsed quote restored from its message entity (draft restore, editing) must parse as ONE
+    // collapsed quote. With the quote attribute left on the placeholder's content it parsed as a collapsed quote
+    // nested in a collapsed quote, which is not entity-expressible and sent the draft down the rich path.
+    func test_collapsedQuoteEntity_restoresAsSingleEntityExpressibleQuote() {
+        let restored = chatInputStateStringWithAppliedEntities("x\na\nb", entities: [
+            MessageTextEntity(range: 2 ..< 5, type: .BlockQuote(isCollapsed: true))
+        ])
+        let content = chatInputContent(from: restored)
+        XCTAssertEqual(content, ChatInputContent(blocks: [
+            .paragraph(ChatInputParagraph(style: .body, runs: [ChatInputRun(text: "x")])),
+            .blockQuote(ChatInputBlockQuote(content: ChatInputContent(blocks: [
+                .paragraph(ChatInputParagraph(style: .body, runs: [ChatInputRun(text: "a")])),
+                .paragraph(ChatInputParagraph(style: .body, runs: [ChatInputRun(text: "b")])),
+            ]), collapsed: true)),
+        ]))
+        XCTAssertTrue(content.isEntityExpressible())
+
+        let quoteEntities = generateChatInputTextEntities(expandedInputStateAttributedString(attributedString(from: content))).compactMap { entity -> (Range<Int>, Bool)? in
+            if case let .BlockQuote(isCollapsed) = entity.type {
+                return (entity.range, isCollapsed)
+            }
+            return nil
+        }
+        XCTAssertEqual(quoteEntities.count, 1)
+        XCTAssertEqual(quoteEntities.first?.0, 2 ..< 5)
+        XCTAssertEqual(quoteEntities.first?.1, true)
+    }
+
+    // MARK: NAGRAM — Send Without Formatting must send a quote as ONE quote entity, blank lines included. Each line
+    // used to be marked on its own (the "\n" between lines unmarked), so a quote arrived as one quote per line,
+    // and its blank lines were dropped.
+    func test_sendWithoutFormatting_keepsAQuoteWithBlankLinesWhole() {
+        func p(_ text: String) -> ChatInputBlock {
+            return .paragraph(ChatInputParagraph(style: .body, runs: text.isEmpty ? [] : [ChatInputRun(text: text)]))
+        }
+        let content = ChatInputContent(blocks: [
+            .paragraph(ChatInputParagraph(style: .heading1, runs: [ChatInputRun(text: "T")])),
+            .blockQuote(ChatInputBlockQuote(content: ChatInputContent(blocks: [p(""), p("a"), p(""), p("b"), p("")]), collapsed: true)),
+            p("c"),
+        ])
+        let sent = entityPreservingFallbackAttributedString(from: content, preserveCustomEmoji: { _, _ in true })
+        XCTAssertEqual(sent.string, "T\na\n\nb\nc")
+
+        let quoteEntities = generateChatInputTextEntities(sent).compactMap { entity -> (Range<Int>, Bool)? in
+            if case let .BlockQuote(isCollapsed) = entity.type {
+                return (entity.range, isCollapsed)
+            }
+            return nil
+        }
+        XCTAssertEqual(quoteEntities.count, 1)
+        XCTAssertEqual(quoteEntities.first?.0, 2 ..< 6)
+        XCTAssertEqual(quoteEntities.first?.1, true)
+    }
+
+    // MARK: NAGRAM — outside a quote, blank paragraphs are still dropped, and two quotes stay two entities.
+    func test_sendWithoutFormatting_separatesAdjacentQuotes() {
+        func quote(_ text: String) -> ChatInputBlock {
+            return .blockQuote(ChatInputBlockQuote(content: ChatInputContent(blocks: [.paragraph(ChatInputParagraph(style: .body, runs: [ChatInputRun(text: text)]))]), collapsed: false))
+        }
+        let content = ChatInputContent(blocks: [quote("a"), .paragraph(ChatInputParagraph(style: .body, runs: [])), quote("b")])
+        let sent = entityPreservingFallbackAttributedString(from: content, preserveCustomEmoji: { _, _ in true })
+        XCTAssertEqual(sent.string, "a\nb")
+        let quoteRanges = generateChatInputTextEntities(sent).compactMap { entity -> Range<Int>? in
+            if case .BlockQuote = entity.type {
+                return entity.range
+            }
+            return nil
+        }
+        XCTAssertEqual(quoteRanges, [0 ..< 1, 2 ..< 3])
     }
 
     /// The chat-currency direction: a hand-built FOLDED `.collapsedBlock` string (exactly what

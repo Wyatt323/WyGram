@@ -1,10 +1,5 @@
 load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library")
 
-sgdeps = [
-    "//Swiftgram/SGStrings:SGStrings",
-    "//Swiftgram/SGSimpleSettings:SGSimpleSettings"
-]
-
 swift_library(
     name = "StoryContainerScreen",
     module_name = "StoryContainerScreen",
@@ -14,7 +9,12 @@ swift_library(
     copts = [
         "-warnings-as-errors",
     ],
-    deps = sgdeps + [
+    deps = [
+        # MARK: NAGRAM
+        "//Nagram/SensitiveMedia:NagramSensitiveMedia",
+        "//Nagram/Settings:NagramSettings",
+        "//Nagram/SettingsSignal:NagramSettingsSignal",
+        "//submodules/UrlWhitelist",
         "//submodules/Display",
         "//submodules/AsyncDisplayKit",
         "//submodules/ComponentFlow",
@@ -45,6 +45,8 @@ swift_library(
         "//submodules/ICloudResources",
         "//submodules/LegacyComponents",
         "//submodules/TelegramUI/Components/LegacyCamera",
+        "//submodules/Camera",
+        "//submodules/TelegramUI/Components/ChatMediaSend",
         "//submodules/TelegramUI/Components/LegacyInstantVideoController",
         "//submodules/TelegramUI/Components/EntityKeyboard",
         "//submodules/TelegramUI/Components/Stories/StoryFooterPanelComponent",
@@ -93,6 +95,7 @@ swift_library(
         "//submodules/TelegramUI/Components/NavigationSearchComponent",
         "//submodules/TelegramUI/Components/TabSelectorComponent",
         "//submodules/TelegramUI/Components/OptionButtonComponent",
+        "//submodules/TelegramUI/Components/GlassBarButtonComponent",
         "//submodules/TelegramUI/Components/EmojiTextAttachmentView",
         "//submodules/Components/BalancedTextComponent",
         "//submodules/AnimatedCountLabelNode",

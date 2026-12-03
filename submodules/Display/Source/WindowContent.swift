@@ -2,7 +2,12 @@ import Foundation
 import UIKit
 import AsyncDisplayKit
 import SwiftSignalKit
-import SGSimpleSettings
+
+private struct WindowReservedArea: Equatable {
+    var safeInsets: UIEdgeInsets
+    var reservedCorners: ContainerViewLayoutCorners
+    var division: CGRect?
+}
 
 private struct WindowLayout: Equatable {
     let size: CGSize
@@ -10,7 +15,7 @@ private struct WindowLayout: Equatable {
     let statusBarHeight: CGFloat?
     let forceInCallStatusBarText: String?
     let inputHeight: CGFloat?
-    let safeInsets: UIEdgeInsets
+    let reservedArea: WindowReservedArea
     let onScreenNavigationHeight: CGFloat?
     let upperKeyboardInputPositionBound: CGFloat?
     let inVoiceOver: Bool
@@ -32,53 +37,63 @@ private struct UpdatingLayout {
         }
     }
     
-    mutating func update(size: CGSize, metrics: LayoutMetrics, safeInsets: UIEdgeInsets, forceInCallStatusBarText: String?, transition: ContainedViewLayoutTransition, overrideTransition: Bool) {
+    mutating func update(size: CGSize, metrics: LayoutMetrics, reservedArea: WindowReservedArea, forceInCallStatusBarText: String?, transition: ContainedViewLayoutTransition, overrideTransition: Bool) {
         self.update(transition: transition, override: overrideTransition)
         
-        self.layout = WindowLayout(size: size, metrics: metrics, statusBarHeight: self.layout.statusBarHeight, forceInCallStatusBarText: forceInCallStatusBarText, inputHeight: self.layout.inputHeight, safeInsets: safeInsets, onScreenNavigationHeight: self.layout.onScreenNavigationHeight, upperKeyboardInputPositionBound: self.layout.upperKeyboardInputPositionBound, inVoiceOver: self.layout.inVoiceOver)
+        self.layout = WindowLayout(size: size, metrics: metrics, statusBarHeight: self.layout.statusBarHeight, forceInCallStatusBarText: forceInCallStatusBarText, inputHeight: self.layout.inputHeight, reservedArea: reservedArea, onScreenNavigationHeight: self.layout.onScreenNavigationHeight, upperKeyboardInputPositionBound: self.layout.upperKeyboardInputPositionBound, inVoiceOver: self.layout.inVoiceOver)
     }
     
     
     mutating func update(forceInCallStatusBarText: String?, transition: ContainedViewLayoutTransition, overrideTransition: Bool) {
         self.update(transition: transition, override: overrideTransition)
         
-        self.layout = WindowLayout(size: self.layout.size, metrics: self.layout.metrics, statusBarHeight: self.layout.statusBarHeight, forceInCallStatusBarText: forceInCallStatusBarText, inputHeight: self.layout.inputHeight, safeInsets: self.layout.safeInsets, onScreenNavigationHeight: self.layout.onScreenNavigationHeight, upperKeyboardInputPositionBound: self.layout.upperKeyboardInputPositionBound, inVoiceOver: self.layout.inVoiceOver)
+        self.layout = WindowLayout(size: self.layout.size, metrics: self.layout.metrics, statusBarHeight: self.layout.statusBarHeight, forceInCallStatusBarText: forceInCallStatusBarText, inputHeight: self.layout.inputHeight, reservedArea: self.layout.reservedArea, onScreenNavigationHeight: self.layout.onScreenNavigationHeight, upperKeyboardInputPositionBound: self.layout.upperKeyboardInputPositionBound, inVoiceOver: self.layout.inVoiceOver)
     }
     
     mutating func update(statusBarHeight: CGFloat?, transition: ContainedViewLayoutTransition, overrideTransition: Bool) {
         self.update(transition: transition, override: overrideTransition)
         
-        self.layout = WindowLayout(size: self.layout.size, metrics: self.layout.metrics, statusBarHeight: statusBarHeight, forceInCallStatusBarText: self.layout.forceInCallStatusBarText, inputHeight: self.layout.inputHeight, safeInsets: self.layout.safeInsets, onScreenNavigationHeight: self.layout.onScreenNavigationHeight, upperKeyboardInputPositionBound: self.layout.upperKeyboardInputPositionBound, inVoiceOver: self.layout.inVoiceOver)
+        self.layout = WindowLayout(size: self.layout.size, metrics: self.layout.metrics, statusBarHeight: statusBarHeight, forceInCallStatusBarText: self.layout.forceInCallStatusBarText, inputHeight: self.layout.inputHeight, reservedArea: self.layout.reservedArea, onScreenNavigationHeight: self.layout.onScreenNavigationHeight, upperKeyboardInputPositionBound: self.layout.upperKeyboardInputPositionBound, inVoiceOver: self.layout.inVoiceOver)
     }
     
     mutating func update(inputHeight: CGFloat?, transition: ContainedViewLayoutTransition, overrideTransition: Bool) {
         self.update(transition: transition, override: overrideTransition)
         
-        self.layout = WindowLayout(size: self.layout.size, metrics: self.layout.metrics, statusBarHeight: self.layout.statusBarHeight, forceInCallStatusBarText: self.layout.forceInCallStatusBarText, inputHeight: inputHeight, safeInsets: self.layout.safeInsets, onScreenNavigationHeight: self.layout.onScreenNavigationHeight, upperKeyboardInputPositionBound: self.layout.upperKeyboardInputPositionBound, inVoiceOver: self.layout.inVoiceOver)
+        self.layout = WindowLayout(size: self.layout.size, metrics: self.layout.metrics, statusBarHeight: self.layout.statusBarHeight, forceInCallStatusBarText: self.layout.forceInCallStatusBarText, inputHeight: inputHeight, reservedArea: self.layout.reservedArea, onScreenNavigationHeight: self.layout.onScreenNavigationHeight, upperKeyboardInputPositionBound: self.layout.upperKeyboardInputPositionBound, inVoiceOver: self.layout.inVoiceOver)
     }
     
-    mutating func update(safeInsets: UIEdgeInsets, transition: ContainedViewLayoutTransition, overrideTransition: Bool) {
+    mutating func update(reservedArea: WindowReservedArea, transition: ContainedViewLayoutTransition, overrideTransition: Bool) {
         self.update(transition: transition, override: overrideTransition)
         
-        self.layout = WindowLayout(size: self.layout.size, metrics: self.layout.metrics, statusBarHeight: self.layout.statusBarHeight, forceInCallStatusBarText: self.layout.forceInCallStatusBarText, inputHeight: self.layout.inputHeight, safeInsets: safeInsets, onScreenNavigationHeight: self.layout.onScreenNavigationHeight, upperKeyboardInputPositionBound: self.layout.upperKeyboardInputPositionBound, inVoiceOver: self.layout.inVoiceOver)
+        self.layout = WindowLayout(size: self.layout.size, metrics: self.layout.metrics, statusBarHeight: self.layout.statusBarHeight, forceInCallStatusBarText: self.layout.forceInCallStatusBarText, inputHeight: self.layout.inputHeight, reservedArea: reservedArea, onScreenNavigationHeight: self.layout.onScreenNavigationHeight, upperKeyboardInputPositionBound: self.layout.upperKeyboardInputPositionBound, inVoiceOver: self.layout.inVoiceOver)
     }
     
     mutating func update(onScreenNavigationHeight: CGFloat?, transition: ContainedViewLayoutTransition, overrideTransition: Bool) {
         self.update(transition: transition, override: overrideTransition)
         
-        self.layout = WindowLayout(size: self.layout.size, metrics: self.layout.metrics, statusBarHeight: self.layout.statusBarHeight, forceInCallStatusBarText: self.layout.forceInCallStatusBarText, inputHeight: self.layout.inputHeight, safeInsets: self.layout.safeInsets, onScreenNavigationHeight: onScreenNavigationHeight, upperKeyboardInputPositionBound: self.layout.upperKeyboardInputPositionBound, inVoiceOver: self.layout.inVoiceOver)
+        self.layout = WindowLayout(size: self.layout.size, metrics: self.layout.metrics, statusBarHeight: self.layout.statusBarHeight, forceInCallStatusBarText: self.layout.forceInCallStatusBarText, inputHeight: self.layout.inputHeight, reservedArea: self.layout.reservedArea, onScreenNavigationHeight: onScreenNavigationHeight, upperKeyboardInputPositionBound: self.layout.upperKeyboardInputPositionBound, inVoiceOver: self.layout.inVoiceOver)
     }
     
     mutating func update(upperKeyboardInputPositionBound: CGFloat?, transition: ContainedViewLayoutTransition, overrideTransition: Bool) {
         self.update(transition: transition, override: overrideTransition)
         
-        self.layout = WindowLayout(size: self.layout.size, metrics: self.layout.metrics, statusBarHeight: self.layout.statusBarHeight, forceInCallStatusBarText: self.layout.forceInCallStatusBarText, inputHeight: self.layout.inputHeight, safeInsets: self.layout.safeInsets, onScreenNavigationHeight: self.layout.onScreenNavigationHeight, upperKeyboardInputPositionBound: upperKeyboardInputPositionBound, inVoiceOver: self.layout.inVoiceOver)
+        self.layout = WindowLayout(size: self.layout.size, metrics: self.layout.metrics, statusBarHeight: self.layout.statusBarHeight, forceInCallStatusBarText: self.layout.forceInCallStatusBarText, inputHeight: self.layout.inputHeight, reservedArea: self.layout.reservedArea, onScreenNavigationHeight: self.layout.onScreenNavigationHeight, upperKeyboardInputPositionBound: upperKeyboardInputPositionBound, inVoiceOver: self.layout.inVoiceOver)
     }
     
     mutating func update(inVoiceOver: Bool) {
         self.update(transition: transition, override: false)
         
-        self.layout = WindowLayout(size: self.layout.size, metrics: self.layout.metrics, statusBarHeight: self.layout.statusBarHeight, forceInCallStatusBarText: self.layout.forceInCallStatusBarText, inputHeight: self.layout.inputHeight, safeInsets: self.layout.safeInsets, onScreenNavigationHeight: self.layout.onScreenNavigationHeight, upperKeyboardInputPositionBound: self.layout.upperKeyboardInputPositionBound, inVoiceOver: inVoiceOver)
+        self.layout = WindowLayout(size: self.layout.size, metrics: self.layout.metrics, statusBarHeight: self.layout.statusBarHeight, forceInCallStatusBarText: self.layout.forceInCallStatusBarText, inputHeight: self.layout.inputHeight, reservedArea: self.layout.reservedArea, onScreenNavigationHeight: self.layout.onScreenNavigationHeight, upperKeyboardInputPositionBound: self.layout.upperKeyboardInputPositionBound, inVoiceOver: inVoiceOver)
+    }
+}
+
+private struct ScreenBoundsKey: Hashable {
+    let width: CGFloat
+    let height: CGFloat
+    
+    init(_ size: CGSize) {
+        self.width = size.width
+        self.height = size.height
     }
 }
 
@@ -92,11 +107,68 @@ private func inputHeightOffsetForLayout(_ layout: WindowLayout) -> CGFloat {
     return 0.0
 }
 
+/// Resolves the device's sensor-housing safe-area insets for a window of `windowSize`.
+///
+/// `DeviceMetrics.safeInsets(inLandscape:)` describes the **screen** — where the notch, the Dynamic
+/// Island and the home indicator physically sit — not the window. Those areas only overlap the
+/// window where the window's edge *is* the screen's edge, so a window that does not span the whole
+/// screen (iOS 26 / iPadOS free resize, Split View, Slide Over, Stage Manager) has none of them,
+/// while `deviceMetrics` still reports the hardware's values and `inLandscape` is derived from the
+/// window's aspect ratio rather than from the device's orientation.
+///
+/// The failure this guards against is invisible on the detail side and glaring in the master
+/// column: an 899x674 window on an iPhone 16 Pro-class device reads as "landscape" and takes 59pt
+/// of inset on each side, which leaves 202pt of content inside the 320pt chat list column.
+private func deviceSafeInsets(deviceMetrics: DeviceMetrics, windowSize: CGSize) -> UIEdgeInsets {
+    let screenSize = UIScreen.main.bounds.size
+    let portraitWindowSize = CGSize(width: min(windowSize.width, windowSize.height), height: max(windowSize.width, windowSize.height))
+    let portraitScreenSize = CGSize(width: min(screenSize.width, screenSize.height), height: max(screenSize.width, screenSize.height))
+    if abs(portraitWindowSize.width - portraitScreenSize.width) > 1.0 || abs(portraitWindowSize.height - portraitScreenSize.height) > 1.0 {
+        return UIEdgeInsets()
+    }
+    return deviceMetrics.safeInsets(inLandscape: windowSize.width > windowSize.height)
+}
+
+/// Resolves the window's sensor-housing safe-area insets. The bottom edge is not part of these; it is
+/// carried separately as the on-screen navigation (home indicator) height.
+///
+/// On a device whose window moves between displays (`DeviceMetrics.hasMultipleDisplays`) the values
+/// come from the system: the window's own `safeAreaInsets` already describe the display it is on,
+/// the side the camera is on and whether the window reaches the screen edge at all, and each side is
+/// taken on its own, because the two sides need not be equal. Every other device keeps the per-model
+/// table, whose values the layout has been tuned against.
+/// Also carries the corner blocks (see `iPhoneDuoReservedArea`) and the fold.
+private func windowReservedArea(hostView: WindowHostView, deviceMetrics: DeviceMetrics, windowSize: CGSize, orientation: UIInterfaceOrientation) -> WindowReservedArea {
+    if DeviceMetrics.hasMultipleDisplays {
+        // The system's insets and status block, while they describe the window's posture; the live values lag behind
+        // rotations and folds, and the table's settled ones stand in meanwhile. Postures the table does not list keep
+        // the live insets.
+        let systemInsets = hostView.systemSafeAreaInsets
+        let duoArea = iPhoneDuoReservedArea(windowSize: windowSize, orientation: orientation, systemSafeInsets: systemInsets, systemOcclusions: iPhoneDuoSystemReportIsSettled ? hostView.activeOcclusions : [])
+        let safeInsets = duoArea.safeInsets ?? UIEdgeInsets(top: systemInsets.top, left: systemInsets.left, bottom: 0.0, right: systemInsets.right)
+        return WindowReservedArea(safeInsets: safeInsets, reservedCorners: duoArea.corners, division: iPhoneDuoDivision(windowSize: windowSize, reported: hostView.activeDivision))
+    }
+    return WindowReservedArea(safeInsets: deviceSafeInsets(deviceMetrics: deviceMetrics, windowSize: windowSize), reservedCorners: .none, division: nil)
+}
+
+/// Resolves the height reserved for the home indicator. On a multi-display device its presence comes
+/// from the system, and its size follows the same policy as the table's iOS 26 phones (20pt rather
+/// than the system's 34pt).
+private func windowOnScreenNavigationHeight(hostView: WindowHostView, deviceMetrics: DeviceMetrics, isLandscape: Bool) -> CGFloat? {
+    if DeviceMetrics.hasMultipleDisplays {
+        guard let systemHeight = hostView.onScreenNavigationHeight else {
+            return nil
+        }
+        return min(systemHeight, 20.0)
+    }
+    return deviceMetrics.onScreenNavigationHeight(inLandscape: isLandscape, systemOnScreenNavigationHeight: hostView.onScreenNavigationHeight)
+}
+
 private func containedLayoutForWindowLayout(_ layout: WindowLayout, deviceMetrics: DeviceMetrics) -> ContainerViewLayout {
     let resolvedStatusBarHeight: CGFloat?
     if let statusBarHeight = layout.statusBarHeight {
         if layout.forceInCallStatusBarText != nil {
-            resolvedStatusBarHeight = max(40.0, layout.safeInsets.top)
+            resolvedStatusBarHeight = max(40.0, layout.reservedArea.safeInsets.top)
         } else {
             resolvedStatusBarHeight = statusBarHeight
         }
@@ -109,13 +181,12 @@ private func containedLayoutForWindowLayout(_ layout: WindowLayout, deviceMetric
         updatedInputHeight = inputHeight - inputHeightOffsetForLayout(layout)
     }
     
-    let isLandscape = layout.size.width > layout.size.height
-    var resolvedSafeInsets = layout.safeInsets
-    if layout.safeInsets.left.isZero {
-        resolvedSafeInsets = deviceMetrics.safeInsets(inLandscape: isLandscape)
+    var resolvedSafeInsets = layout.reservedArea.safeInsets
+    if !DeviceMetrics.hasMultipleDisplays && layout.reservedArea.safeInsets.left.isZero {
+        resolvedSafeInsets = deviceSafeInsets(deviceMetrics: deviceMetrics, windowSize: layout.size)
     }
     
-    return ContainerViewLayout(size: layout.size, metrics: layout.metrics, deviceMetrics: deviceMetrics, intrinsicInsets: UIEdgeInsets(top: 0.0, left: 0.0, bottom: layout.onScreenNavigationHeight ?? 0.0, right: 0.0), safeInsets: resolvedSafeInsets, additionalInsets: UIEdgeInsets(), statusBarHeight: resolvedStatusBarHeight, inputHeight: updatedInputHeight, inputHeightIsInteractivellyChanging: layout.upperKeyboardInputPositionBound != nil && layout.upperKeyboardInputPositionBound != layout.size.height && layout.inputHeight != nil, inVoiceOver: layout.inVoiceOver)
+    return ContainerViewLayout(size: layout.size, metrics: layout.metrics, deviceMetrics: deviceMetrics, intrinsicInsets: UIEdgeInsets(top: 0.0, left: 0.0, bottom: layout.onScreenNavigationHeight ?? 0.0, right: 0.0), safeInsets: resolvedSafeInsets, reservedCorners: layout.reservedArea.reservedCorners, division: layout.reservedArea.division, additionalInsets: UIEdgeInsets(), statusBarHeight: resolvedStatusBarHeight, inputHeight: updatedInputHeight, inputHeightIsInteractivellyChanging: layout.upperKeyboardInputPositionBound != nil && layout.upperKeyboardInputPositionBound != layout.size.height && layout.inputHeight != nil, inVoiceOver: layout.inVoiceOver, presentedInFormSheet: false)
 }
 
 public func doesViewTreeDisableInteractiveTransitionGestureRecognizer(_ view: UIView, keyboardOnly: Bool = false) -> Bool {
@@ -132,6 +203,111 @@ public func doesViewTreeDisableInteractiveTransitionGestureRecognizer(_ view: UI
         return doesViewTreeDisableInteractiveTransitionGestureRecognizer(superview, keyboardOnly: keyboardOnly)
     }
     return false
+}
+
+// With a hardware keyboard, iPadOS posts a keyboard frame for its minimized keyboard bar as soon as a text input becomes
+// first responder: full width, 68.5pt high on an iPad Air 11" (iOS 27 simulator), while all it draws is a small button in
+// the bottom corner, which hides itself, with no notification, once the user types. Taken as the keyboard, it lifted the
+// chat's input panel and left an empty gap below it. No software keyboard on an iPad is anywhere near 100pt high (337pt
+// on the same iPad), so a shorter frame is the bar, unless the first responder has an input (accessory) view: that is
+// drawn across the bottom with a hardware keyboard too, and its frame is as short. A phone posts a zero-height frame for
+// a hardware keyboard.
+// MARK: NAGRAM — with an input method that composes text from candidates (Chinese, Japanese, Cantonese) the bar does
+// not hide: it shows the candidates, a mode button and a microphone across the bottom for as long as the text input
+// is first responder (68-81.5pt on an iPad mini (A20 Pro), iPadOS 27.3, Simplified Chinese Pinyin), so it is taken as
+// the keyboard, or the chat's formatting bar and the chat list stay under it.
+func isHardwareKeyboardBar(keyboardFrame: CGRect, deviceType: DeviceType, responderHasInputViews: Bool, inputLanguage: String? = nil) -> Bool {
+    if case .tablet = deviceType, !responderHasInputViews, keyboardFrame.height > 0.0, keyboardFrame.height < 100.0 {
+        if let inputLanguage, inputLanguageShowsCandidateBar(inputLanguage) {
+            return false
+        }
+        return true
+    }
+    return false
+}
+
+// MARK: NAGRAM
+/// Whether an input mode's primary language (`UITextInputMode.primaryLanguage`, such as "zh-Hans") composes text from
+/// candidates, which iPadOS keeps on screen in the hardware-keyboard bar.
+func inputLanguageShowsCandidateBar(_ inputLanguage: String) -> Bool {
+    let language = inputLanguage.split(separator: "-").first.map(String.init) ?? inputLanguage
+    return ["zh", "ja", "yue"].contains(language)
+}
+
+// MARK: NAGRAM
+/// The candidate bar can be dragged into a bottom corner, where it shrinks to a button about 75pt wide. iPadOS posts no
+/// keyboard frame for that (the last one is still the bar's full width), so the bar's own host view in the keyboard
+/// window tells: narrower than half the window, it no longer runs under the content.
+func isCandidateBarCollapsed(hostWidth: CGFloat, windowWidth: CGFloat) -> Bool {
+    return hostWidth > 0.0 && hostWidth < windowWidth / 2.0
+}
+
+// MARK: NAGRAM — follows the candidate bar's host view while the bar is taken as the keyboard.
+private final class CandidateBarTracker {
+    private weak var hostView: UIView?
+    private var observations: [NSKeyValueObservation] = []
+    private(set) var height: CGFloat?
+    private(set) var isCollapsed = false
+    var collapsedChanged: ((Bool) -> Void)?
+
+    func track(height: CGFloat, keyboardWindow: UIWindow?, windowWidth: CGFloat) {
+        self.height = height
+        let hostView = keyboardWindow.flatMap(CandidateBarTracker.findHostView(in:))
+        if hostView !== self.hostView {
+            self.observations.removeAll()
+            self.hostView = hostView
+            if let hostView {
+                let update: () -> Void = { [weak self] in
+                    DispatchQueue.main.async {
+                        self?.reevaluate()
+                    }
+                }
+                self.observations.append(hostView.layer.observe(\.bounds, options: [.new], changeHandler: { _, _ in update() }))
+                self.observations.append(hostView.layer.observe(\.position, options: [.new], changeHandler: { _, _ in update() }))
+            }
+        }
+        self.windowWidth = windowWidth
+        self.isCollapsed = self.currentlyCollapsed()
+    }
+
+    func stop() {
+        self.observations.removeAll()
+        self.hostView = nil
+        self.height = nil
+        self.isCollapsed = false
+    }
+
+    private var windowWidth: CGFloat = 0.0
+
+    private func currentlyCollapsed() -> Bool {
+        guard let hostView = self.hostView else {
+            return false
+        }
+        return isCandidateBarCollapsed(hostWidth: hostView.bounds.width, windowWidth: self.windowWidth)
+    }
+
+    private func reevaluate() {
+        guard self.height != nil else {
+            return
+        }
+        let collapsed = self.currentlyCollapsed()
+        if collapsed != self.isCollapsed {
+            self.isCollapsed = collapsed
+            self.collapsedChanged?(collapsed)
+        }
+    }
+
+    private static func findHostView(in view: UIView) -> UIView? {
+        if NSStringFromClass(type(of: view)) == "UIInputSetHostView" {
+            return view
+        }
+        for subview in view.subviews {
+            if let result = findHostView(in: subview) {
+                return result
+            }
+        }
+        return nil
+    }
 }
 
 public func getFirstResponderAndAccessoryHeight(_ view: UIView, _ accessoryHeight: CGFloat? = nil) -> (UIView?, CGFloat?) {
@@ -168,8 +344,10 @@ public final class WindowHostView {
     var presentInGlobalOverlay: ((_ controller: ContainableController) -> Void)?
     var addGlobalPortalHostViewImpl: ((PortalSourceView) -> Void)?
     var presentNative: ((UIViewController) -> Void)?
+    var motionShake: (() -> Void)?
     var nativeController: (() -> UIViewController?)?
     var updateSize: ((CGSize, Double, UIInterfaceOrientation) -> Void)?
+    var updateSystemInsets: (() -> Void)?
     var layoutSubviews: (() -> Void)?
     var keyboardHeightUpdated: ((CGFloat) -> Void)?
     var updateToInterfaceOrientation: ((UIInterfaceOrientation) -> Void)?
@@ -179,6 +357,7 @@ public final class WindowHostView {
     var invalidatePrefersOnScreenNavigationHidden: (() -> Void)?
     var invalidateSupportedOrientations: (() -> Void)?
     var cancelInteractiveKeyboardGestures: (() -> Void)?
+    var dismissedKeyboardByCurrentGesture: (() -> Bool)?
     var forEachController: (((ContainableController) -> Void) -> Void)?
     var getAccessibilityElements: (() -> [Any]?)?
     
@@ -197,6 +376,30 @@ public final class WindowHostView {
     fileprivate var onScreenNavigationHeight: CGFloat? {
         return self.eventView.safeAreaInsets.bottom.isLessThanOrEqualTo(0.0) ? nil : self.eventView.safeAreaInsets.bottom
     }
+    
+    fileprivate var systemSafeAreaInsets: UIEdgeInsets {
+        return self.eventView.safeAreaInsets
+    }
+    
+    /// Multi-display devices only: the fold while the system reports it active, in `eventView`
+    /// coordinates. Nil before iOS 27.1.
+    fileprivate var activeDivision: CGRect? {
+        if #available(iOS 27.1, *) {
+            return self.eventView.reservedRegions(kind: .division).first(where: \.isActive)?.frame
+        }
+        return nil
+    }
+    
+    /// Multi-display devices only: the occlusion regions the system reports as active (the status corner block and
+    /// the camera), in `eventView` coordinates. Empty before iOS 27.1.
+    fileprivate var activeOcclusions: [CGRect] {
+        return activeOcclusionFrames(in: self.eventView)
+    }
+    
+    /// The bounds of the display the window is currently on (they follow the interface orientation).
+    fileprivate var currentScreenSize: CGSize? {
+        return self.eventView.window?.windowScene?.screen.bounds.size
+    }
 }
 
 public protocol WindowHost {
@@ -208,6 +411,19 @@ public protocol WindowHost {
     func invalidatePrefersOnScreenNavigationHidden()
     func invalidateSupportedOrientations()
     func cancelInteractiveKeyboardGestures()
+
+    /// Whether the touch sequence currently being delivered has already had its downward motion
+    /// claimed by the window's interactive keyboard dismissal (`panGestureEnded`'s `canDismiss`).
+    ///
+    /// The window decides this from `WindowPanRecognizer.touchesEnded`, i.e. during touch DELIVERY,
+    /// which precedes the action dispatch where a scroll view's own pan reports its release — so a
+    /// list release can read this and decline to start momentum the finger has already spent on the
+    /// keyboard. Set at that decision and cleared when the window's keyboard recognizer next sees a
+    /// touch sequence begin, so outside a release it means "the most recent such gesture dismissed the
+    /// keyboard", never "a keyboard is being dragged right now". A touch the recognizer's delegate
+    /// declines (the bottom 44pt of the window) does not clear it — nothing scrollable starts there in
+    /// the surfaces that read this.
+    var dismissedKeyboardByCurrentGesture: Bool { get }
 }
 
 public extension UIView {
@@ -234,11 +450,11 @@ public extension UIView {
     }
 }
 
-private func layoutMetricsForScreenSize(size: CGSize, orientation: UIInterfaceOrientation?) -> LayoutMetrics {
+private func layoutMetricsForWindowSize(size: CGSize, orientation: UIInterfaceOrientation?) -> LayoutMetrics {
     if size.width > 690.0 && size.height > 650.0 {
-        return LayoutMetrics(widthClass: .regular, heightClass: .regular, orientation: orientation)
+        return LayoutMetrics(widthClass: .regular, heightClass: .regular, orientation: orientation, windowSize: size)
     } else {
-        return LayoutMetrics(widthClass: .compact, heightClass: .compact, orientation: orientation)
+        return LayoutMetrics(widthClass: .compact, heightClass: .compact, orientation: orientation, windowSize: size)
     }
 }
 
@@ -265,8 +481,10 @@ public final class WindowKeyboardGestureRecognizerDelegate: NSObject, UIGestureR
 public class Window1 {
     public let hostView: WindowHostView
     public let badgeView: UIImageView
+    // MARK: NAGRAM - Keep a stable main-window anchor when the badge moves above the keyboard.
+    private let badgeContainerView = UIView()
     
-    private(set) var deviceMetrics: DeviceMetrics
+    private var deviceMetrics: DeviceMetrics
     
     public let statusBarHost: StatusBarHost?
     private let keyboardManager: KeyboardManager?
@@ -278,11 +496,17 @@ public class Window1 {
     private var keyboardWillHideObserver: AnyObject?
     private var keyboardTypeChangeObserver: AnyObject?
     private var voiceOverStatusObserver: AnyObject?
+    // MARK: NAGRAM
+    private let candidateBarTracker = CandidateBarTracker()
     
     private var windowLayout: WindowLayout
     private var updatingLayout: UpdatingLayout?
     private var updatedContainerLayout: ContainerViewLayout?
     private var upperKeyboardInputPositionBound: CGFloat?
+    // See `WindowHost.dismissedKeyboardByCurrentGesture` for the contract. Written only from the
+    // `WindowPanRecognizer` touch-delivery closures: cleared when a touch sequence begins, set when
+    // that sequence's release dismisses the keyboard.
+    private var dismissedKeyboardByCurrentGestureValue = false
     
     private let presentationContext: PresentationContext
     private let overlayPresentationContext: GlobalOverlayPresentationContext
@@ -294,6 +518,10 @@ public class Window1 {
     private var shouldInvalidateSupportedOrientations = false
     
     private var statusBarHidden = false
+    /// Multi-display devices only: the last height the system reported for a visible status bar, per
+    /// display and orientation (keyed by the display's current bounds), so the layout keeps the
+    /// status bar's space while the app hides it, as the per-model table does on other devices.
+    private var visibleStatusBarHeights: [ScreenBoundsKey: CGFloat] = [:]
         
     private var shouldNotAnimateLikelyKeyboardAutocorrectionSwitch: Bool = false
     
@@ -337,6 +565,14 @@ public class Window1 {
         }
     }
     
+    public var motionShake: (() -> Void)? {
+        didSet {
+            self.hostView.motionShake = { [weak self] in
+                self?.motionShake?()
+            }
+        }
+    }
+
     public let systemUserInterfaceStyle: Signal<WindowUserInterfaceStyle, NoError>
     
     private var windowPanRecognizer: WindowPanRecognizer?
@@ -351,6 +587,7 @@ public class Window1 {
     public init(hostView: WindowHostView, statusBarHost: StatusBarHost?) {
         self.hostView = hostView
         self.badgeView = UIImageView()
+        // MARK: NAGRAM - Use the Nagram status badge artwork.
         self.badgeView.image = UIImage(bundleImageName: "Components/AppBadge")
         self.badgeView.isHidden = true
         
@@ -372,12 +609,11 @@ public class Window1 {
         }
         
         let isLandscape = boundsSize.width > boundsSize.height
-        let safeInsets = self.deviceMetrics.safeInsets(inLandscape: isLandscape)
-        let onScreenNavigationHeight = self.deviceMetrics.onScreenNavigationHeight(inLandscape: isLandscape, systemOnScreenNavigationHeight: self.hostView.onScreenNavigationHeight)
-        
         let orientation: UIInterfaceOrientation = self.hostView.currentInterfaceOrientation()
+        let reservedArea = windowReservedArea(hostView: self.hostView, deviceMetrics: self.deviceMetrics, windowSize: boundsSize, orientation: orientation)
+        let onScreenNavigationHeight = windowOnScreenNavigationHeight(hostView: self.hostView, deviceMetrics: self.deviceMetrics, isLandscape: isLandscape)
         
-        self.windowLayout = WindowLayout(size: boundsSize, metrics: layoutMetricsForScreenSize(size: boundsSize, orientation: orientation), statusBarHeight: statusBarHeight, forceInCallStatusBarText: self.forceInCallStatusBarText, inputHeight: 0.0, safeInsets: safeInsets, onScreenNavigationHeight: onScreenNavigationHeight, upperKeyboardInputPositionBound: nil, inVoiceOver: UIAccessibility.isVoiceOverRunning)
+        self.windowLayout = WindowLayout(size: boundsSize, metrics: layoutMetricsForWindowSize(size: boundsSize, orientation: orientation), statusBarHeight: statusBarHeight, forceInCallStatusBarText: self.forceInCallStatusBarText, inputHeight: 0.0, reservedArea: reservedArea, onScreenNavigationHeight: onScreenNavigationHeight, upperKeyboardInputPositionBound: nil, inVoiceOver: isVoiceOverRunningForLayout)
         self.updatingLayout = UpdatingLayout(layout: self.windowLayout, transition: .immediate)
         self.presentationContext = PresentationContext()
         self.overlayPresentationContext = GlobalOverlayPresentationContext(statusBarHost: statusBarHost, parentView: self.hostView.containerView)
@@ -439,7 +675,15 @@ public class Window1 {
             self?.updateSize(size, duration: duration, orientation: orientation)
         }
         
+        self.hostView.updateSystemInsets = { [weak self] in
+            self?.updateSystemInsets()
+        }
+        
         self.hostView.layoutSubviews = { [weak self] in
+            // The fold's active state follows the hinge angle without a safe-area change, and every
+            // change arrives with a layout pass. `updateSystemInsets` returns before touching the
+            // layout when nothing changed, so this converges.
+            self?.updateSystemInsets()
             self?.layoutSubviews(force: false)
         }
 
@@ -474,6 +718,10 @@ public class Window1 {
         
         self.hostView.cancelInteractiveKeyboardGestures = { [weak self] in
             self?.cancelInteractiveKeyboardGestures()
+        }
+        
+        self.hostView.dismissedKeyboardByCurrentGesture = { [weak self] in
+            return self?.dismissedKeyboardByCurrentGestureValue ?? false
         }
         
         self.hostView.forEachController = { [weak self] f in
@@ -534,6 +782,13 @@ public class Window1 {
         testView.layer.zPosition = 1000.0
         self.hostView.containerView.addSubview(testView)
         #endif
+        // MARK: NAGRAM — dragging the candidate bar into a corner or back posts no keyboard frame.
+        self.candidateBarTracker.collapsedChanged = { [weak self] isCollapsed in
+            guard let self, let height = self.candidateBarTracker.height else {
+                return
+            }
+            self.updateLayout { $0.update(inputHeight: isCollapsed ? nil : height, transition: .animated(duration: 0.3, curve: .spring), overrideTransition: false) }
+        }
         let updateKeyboardFrame: (Notification) -> Void = { [weak self] notification in
             guard let self,
                   let value = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue else {
@@ -554,6 +809,18 @@ public class Window1 {
             // the previous frame while showing, hiding or switching input methods.
             let frame = screen.coordinateSpace.convert(value.cgRectValue, to: eventView)
             var height = dockedKeyboardHeight(frame: frame, in: eventView.bounds, safeBottom: eventView.safeAreaInsets.bottom)
+            // MARK: NAGRAM — preserve collapsed candidate-bar handling for hardware keyboards.
+            let firstResponder = getFirstResponderAndAccessoryHeight(eventView).0
+            let hasInputViews = firstResponder?.inputView != nil || firstResponder?.inputAccessoryView != nil
+            if isHardwareKeyboardBar(keyboardFrame: value.cgRectValue, deviceType: self.deviceMetrics.type, responderHasInputViews: hasInputViews, inputLanguage: firstResponder?.textInputMode?.primaryLanguage) {
+                height = 0.0
+                self.candidateBarTracker.stop()
+            } else if height > 0.0, isHardwareKeyboardBar(keyboardFrame: value.cgRectValue, deviceType: self.deviceMetrics.type, responderHasInputViews: hasInputViews) {
+                self.candidateBarTracker.track(height: height, keyboardWindow: self.statusBarHost?.keyboardWindow, windowWidth: self.windowLayout.size.width)
+                if self.candidateBarTracker.isCollapsed { height = 0.0 }
+            } else {
+                self.candidateBarTracker.stop()
+            }
             if self.hostView.containerView is ChildWindowHostView, self.deviceMetrics.type != .tablet, height > 0.0 {
                 height += 27.0
             }
@@ -580,7 +847,8 @@ public class Window1 {
             guard let self else {
                 return
             }
-            let _ = self
+            // MARK: NAGRAM
+            self.candidateBarTracker.stop()
         })
         
         if #available(iOSApplicationExtension 11.0, iOS 11.0, *) {
@@ -626,7 +894,7 @@ public class Window1 {
         if #available(iOSApplicationExtension 11.0, iOS 11.0, *) {
             self.voiceOverStatusObserver = NotificationCenter.default.addObserver(forName: UIAccessibility.voiceOverStatusDidChangeNotification, object: nil, queue: OperationQueue.main, using: { [weak self] _ in
                 if let strongSelf = self {
-                    strongSelf.updateLayout { $0.update(inVoiceOver: UIAccessibility.isVoiceOverRunning) }
+                    strongSelf.updateLayout { $0.update(inVoiceOver: isVoiceOverRunningForLayout) }
                 }
             })
         }
@@ -648,7 +916,10 @@ public class Window1 {
         }
         self.windowPanRecognizer = recognizer
         self.hostView.containerView.addGestureRecognizer(recognizer)
-        self.hostView.containerView.addSubview(self.badgeView)
+        // MARK: NAGRAM
+        self.badgeContainerView.isUserInteractionEnabled = false
+        self.hostView.containerView.addSubview(self.badgeContainerView)
+        self.badgeContainerView.addSubview(self.badgeView)
     }
             
     public required init(coder aDecoder: NSCoder) {
@@ -656,6 +927,8 @@ public class Window1 {
     }
     
     deinit {
+        // MARK: NAGRAM - The keyboard window can outlive this window's content.
+        self.badgeView.removeFromSuperview()
         if let statusBarChangeObserver = self.statusBarChangeObserver {
             NotificationCenter.default.removeObserver(statusBarChangeObserver)
         }
@@ -679,6 +952,21 @@ public class Window1 {
         }
     }
     
+    /// Re-derives `deviceMetrics` from the current status bar height.
+    ///
+    /// `Window1` is constructed before the window is bound to a `UIWindowScene`, so at `init`
+    /// time the status bar host has no scene and reports a 0pt status bar. Some devices are
+    /// distinguished solely by that height (an iPhone Pro Max in Display Zoom has the same
+    /// 375x812 @3x logical screen as an iPhone X and differs only by its 47pt status bar), so
+    /// the initial capture can resolve the wrong device. The host must have its scene bound
+    /// before this is called.
+    ///
+    /// This only reassigns `deviceMetrics`; it does not refresh the window layout or trigger a
+    /// layout pass — the first real layout pass picks the new metrics up.
+    public func updateDeviceMetrics() {
+        self.deviceMetrics = DeviceMetrics(screenSize: UIScreen.main.bounds.size, scale: UIScreen.main.scale, statusBarHeight: self.statusBarHost?.statusBarFrame.height ?? 0.0, onScreenNavigationHeight: self.hostView.onScreenNavigationHeight)
+    }
+
     private var forceBadgeHidden = true
     public func setForceBadgeHidden(_ hidden: Bool) {
         guard hidden != self.forceBadgeHidden else {
@@ -714,6 +1002,41 @@ public class Window1 {
         } else {
             self.badgeView.isHidden = badgeIsHidden
         }
+    }
+
+    // MARK: NAGRAM - Global menus move into the keyboard window; keep the badge above their blur.
+    private func updateBadgeLayout() {
+        guard let image = self.badgeView.image else {
+            return
+        }
+        self.updateBadgeVisibility()
+        self.badgeContainerView.frame = CGRect(origin: CGPoint(), size: self.windowLayout.size)
+
+        // Only while a global overlay is actually in the keyboard window: the keyboard window's sublayer
+        // transform follows navigation, and the app-lock screen (top presentation context) covers the badge.
+        let parentView: UIView
+        if let navigationController = self._rootController as? NavigationController,
+           navigationController.hasGlobalOverlayInKeyboardWindow,
+           self.topPresentationContext.controllers.isEmpty,
+           let keyboardWindow = self.statusBarHost?.keyboardWindow {
+            parentView = keyboardWindow
+            self.badgeView.layer.zPosition = 1001.0
+        } else {
+            parentView = self.badgeContainerView
+            self.badgeView.layer.zPosition = 0.0
+        }
+        if self.badgeView.superview !== parentView {
+            parentView.addSubview(self.badgeView)
+        }
+
+        // MARK: NAGRAM - Centre the badge on the camera housing, scaled with Display Zoom.
+        guard let badgeCenterY = self.deviceMetrics.appBadgeCenterY else {
+            return
+        }
+        let badgeScale = self.deviceMetrics.appBadgeScale
+        let badgeSize = CGSize(width: floorToScreenPixels(image.size.width * badgeScale), height: floorToScreenPixels(image.size.height * badgeScale))
+        let frame = CGRect(origin: CGPoint(x: floorToScreenPixels((self.windowLayout.size.width - badgeSize.width) / 2.0), y: floorToScreenPixels(badgeCenterY * badgeScale - badgeSize.height / 2.0)), size: badgeSize)
+        self.badgeView.frame = self.badgeContainerView.convertAcrossWindows(frame, to: parentView)
     }
     
     public func setForceInCallStatusBar(_ forceInCallStatusBarText: String?, transition: ContainedViewLayoutTransition = .animated(duration: 0.3, curve: .easeInOut)) {
@@ -756,6 +1079,11 @@ public class Window1 {
             }
         }
         
+        // The re-enable above cancels the recognizer, which can run `panGestureEnded` and latch a
+        // dismissal that the `upperKeyboardInputPositionBound: nil` update just undid. Clear it so a
+        // keyboard that is staying put never suppresses a list's momentum.
+        self.dismissedKeyboardByCurrentGestureValue = false
+        
         if self.keyboardGestureBeginLocation != nil {
             self.keyboardGestureBeginLocation = nil
         }
@@ -774,14 +1102,17 @@ public class Window1 {
             return coveringView.hitTest(point, with: event)
         }
         
-        for view in self.hostView.eventView.subviews.reversed() {
+        // MARK: NAGRAM — native menus remain window siblings of the scene-independent event host.
+        let nativeEventView = self.hostView.eventView.window ?? self.hostView.eventView
+        for view in nativeEventView.subviews.reversed() {
             let classString = NSStringFromClass(type(of: view))
+            
             // The system edit menu is inserted as a top-level subview of the window (== eventView) and must
             // be hit-tested here, otherwise its touches fall through to the content below. Pre-iOS-16 this is
             // a `UICalloutBar`/`...ContextMenuContainerView`; on iOS 16+ `UIEditMenuInteraction` hosts it in a
             // `_UIEditMenuContainerView` (matched via "EditMenu"). Without the iOS-16 case, tapping any item
             // in a UIEditMenuInteraction menu does nothing and the tap passes through to the content.
-            if classString == "UITransitionView" || classString.contains("ContextMenuContainerView") || classString.contains("EditMenu") {
+            if (classString == "UITransitionView" || classString.contains("ContextMenuContainerView") || classString.contains("EditMenu")), !self.hostView.eventView.isDescendant(of: view) {
                 if let result = view.hitTest(point, with: event) {
                     return result
                 }
@@ -811,10 +1142,68 @@ public class Window1 {
         } else {
             transition = .immediate
         }
-        self.updateLayout { $0.update(size: value, metrics: layoutMetricsForScreenSize(size: value, orientation: orientation), safeInsets: self.deviceMetrics.safeInsets(inLandscape: value.width > value.height), forceInCallStatusBarText: self.forceInCallStatusBarText, transition: transition, overrideTransition: true) }
+        if DeviceMetrics.hasMultipleDisplays {
+            // A rotation or a fold: the system's report is transitional for a while, and once it has settled its sizes
+            // replace the table's, even if no layout pass follows.
+            iPhoneDuoPostureWillChange()
+            DispatchQueue.main.asyncAfter(deadline: .now() + iPhoneDuoSystemReportSettleDelay + 0.05, execute: { [weak self] in
+                self?.updateSystemInsets()
+            })
+        }
+        self.updateLayout { $0.update(size: value, metrics: layoutMetricsForWindowSize(size: value, orientation: orientation), reservedArea: windowReservedArea(hostView: self.hostView, deviceMetrics: self.deviceMetrics, windowSize: value, orientation: self.hostView.currentInterfaceOrientation()), forceInCallStatusBarText: self.forceInCallStatusBarText, transition: transition, overrideTransition: true) }
         if let statusBarHost = self.statusBarHost, !statusBarHost.isApplicationInForeground {
             self.layoutSubviews(force: true)
         }
+    }
+    
+    /// Multi-display devices only. Moving between displays, or a change of the system bars, can change
+    /// the window's safe area without changing its size, and inside a size transition the new insets
+    /// are only known once UIKit reports them, after `updateSize`. Folding the update into the pending
+    /// layout keeps the transition an in-flight size change already chose.
+    private func updateSystemInsets() {
+        guard DeviceMetrics.hasMultipleDisplays else {
+            return
+        }
+        // This also runs from the window's own `layoutSubviews`. While a rotation defers the commit,
+        // `updateLayout` re-dirties the window for any pending layout, even an unchanged one, and
+        // Core Animation re-runs layout inside the same transaction, so the rotation never ends
+        // (measured: a 100% CPU hang on unfolding iPhone Duo). Only a real change may touch it.
+        let current = self.updatingLayout?.layout ?? self.windowLayout
+        let size = current.size
+        let reservedArea = windowReservedArea(hostView: self.hostView, deviceMetrics: self.deviceMetrics, windowSize: size, orientation: self.hostView.currentInterfaceOrientation())
+        let onScreenNavigationHeight = windowOnScreenNavigationHeight(hostView: self.hostView, deviceMetrics: self.deviceMetrics, isLandscape: size.width > size.height)
+        if reservedArea == current.reservedArea && onScreenNavigationHeight == current.onScreenNavigationHeight {
+            return
+        }
+        // The fold turning active or inactive (the hinge crossing its threshold) moves the split view's
+        // divider onto or off the hinge; that one change is animated, but only when no update is
+        // pending: `UpdatingLayout.update` replaces a pending `.immediate` transition even without
+        // `overrideTransition`, which would turn an unfold's immediate size change into a spring.
+        let onlyDivisionChanged = self.updatingLayout == nil && reservedArea.safeInsets == current.reservedArea.safeInsets && reservedArea.reservedCorners == current.reservedArea.reservedCorners && onScreenNavigationHeight == current.onScreenNavigationHeight
+        let transition: ContainedViewLayoutTransition = onlyDivisionChanged ? .animated(duration: 0.3, curve: .spring) : .immediate
+        self.updateLayout { layout in
+            layout.update(reservedArea: reservedArea, transition: transition, overrideTransition: false)
+            layout.update(onScreenNavigationHeight: onScreenNavigationHeight, transition: transition, overrideTransition: false)
+        }
+    }
+    
+    /// Multi-display devices only: the status bar height of the display the window is on. See
+    /// `visibleStatusBarHeights`; with no visible measurement yet for this display and orientation,
+    /// falls back to the system's top safe-area inset.
+    private func systemStatusBarHeight() -> CGFloat? {
+        let frameHeight = self.statusBarHost?.statusBarFrame.height ?? 0.0
+        let screenSize = self.hostView.currentScreenSize
+        if frameHeight > 0.0 {
+            if let screenSize {
+                self.visibleStatusBarHeights[ScreenBoundsKey(screenSize)] = frameHeight
+            }
+            return frameHeight
+        }
+        if let screenSize, let height = self.visibleStatusBarHeights[ScreenBoundsKey(screenSize)] {
+            return height
+        }
+        let topInset = self.hostView.systemSafeAreaInsets.top
+        return topInset > 0.0 ? topInset : nil
     }
     
     private var _rootController: ContainableController?
@@ -871,6 +1260,10 @@ public class Window1 {
                     rootController.inCallNavigate = { [weak self] in
                         self?.inCallNavigate?()
                     }
+                    // MARK: NAGRAM - Follow global overlays into and out of the keyboard window.
+                    rootController.globalOverlayKeyboardHostingUpdated = { [weak self] in
+                        self?.updateBadgeLayout()
+                    }
                 }
                 
                 self.hostView.containerView.insertSubview(rootController.view, at: 0)
@@ -906,7 +1299,8 @@ public class Window1 {
                 if let coveringView = self.coveringView {
                     self.hostView.containerView.insertSubview(controller.view, belowSubview: coveringView)
                 } else {
-                    self.hostView.containerView.insertSubview(controller.view, belowSubview: self.badgeView)
+                    // MARK: NAGRAM - The badge itself may be in the keyboard window.
+                    self.hostView.containerView.insertSubview(controller.view, belowSubview: self.badgeContainerView)
                 }
                 
                 if let controller = controller as? ViewController {
@@ -946,7 +1340,8 @@ public class Window1 {
                     if let controller = self.topPresentationContext.controllers.first {
                         self.hostView.containerView.insertSubview(coveringView, belowSubview: controller.0.displayNode.view)
                     } else {
-                        self.hostView.containerView.insertSubview(coveringView, belowSubview: self.badgeView)
+                        // MARK: NAGRAM - The badge itself may be in the keyboard window.
+                        self.hostView.containerView.insertSubview(coveringView, belowSubview: self.badgeContainerView)
                     }
                     if !self.windowLayout.size.width.isZero {
                         coveringView.frame = CGRect(origin: CGPoint(), size: self.windowLayout.size)
@@ -1120,11 +1515,16 @@ public class Window1 {
                 
                 let boundsSize = updatingLayout.layout.size
                 let isLandscape = boundsSize.width > boundsSize.height
-                var statusBarHeight: CGFloat? = self.deviceMetrics.statusBarHeight(for: boundsSize)
-                if let statusBarHeightValue = statusBarHeight, let statusBarHost = self.statusBarHost {
-                    statusBarHeight = max(statusBarHeightValue, statusBarHost.statusBarFrame.size.height)
+                var statusBarHeight: CGFloat?
+                if DeviceMetrics.hasMultipleDisplays {
+                    statusBarHeight = iPhoneDuoStatusBarHeight(systemHeight: self.statusBarHost != nil ? self.systemStatusBarHeight() : nil, safeInsetTop: updatingLayout.layout.reservedArea.safeInsets.top)
                 } else {
-                    statusBarHeight = nil
+                    statusBarHeight = self.deviceMetrics.statusBarHeight(for: boundsSize)
+                    if let statusBarHeightValue = statusBarHeight, let statusBarHost = self.statusBarHost {
+                        statusBarHeight = max(statusBarHeightValue, statusBarHost.statusBarFrame.size.height)
+                    } else {
+                        statusBarHeight = nil
+                    }
                 }
                 
                 if self.deviceMetrics.type == .tablet, let onScreenNavigationHeight = self.hostView.onScreenNavigationHeight, onScreenNavigationHeight != self.deviceMetrics.onScreenNavigationHeight(inLandscape: false, systemOnScreenNavigationHeight: self.hostView.onScreenNavigationHeight) {
@@ -1144,7 +1544,7 @@ public class Window1 {
                 }
                 let previousInputOffset = inputHeightOffsetForLayout(self.windowLayout)
                 
-                self.windowLayout = WindowLayout(size: updatingLayout.layout.size, metrics: layoutMetricsForScreenSize(size: updatingLayout.layout.size, orientation: updatingLayout.layout.metrics.orientation), statusBarHeight: statusBarHeight, forceInCallStatusBarText: updatingLayout.layout.forceInCallStatusBarText, inputHeight: updatingLayout.layout.inputHeight, safeInsets: updatingLayout.layout.safeInsets, onScreenNavigationHeight: self.deviceMetrics.onScreenNavigationHeight(inLandscape: isLandscape, systemOnScreenNavigationHeight: self.hostView.onScreenNavigationHeight), upperKeyboardInputPositionBound: updatingLayout.layout.upperKeyboardInputPositionBound, inVoiceOver: updatingLayout.layout.inVoiceOver)
+                self.windowLayout = WindowLayout(size: updatingLayout.layout.size, metrics: layoutMetricsForWindowSize(size: updatingLayout.layout.size, orientation: updatingLayout.layout.metrics.orientation), statusBarHeight: statusBarHeight, forceInCallStatusBarText: updatingLayout.layout.forceInCallStatusBarText, inputHeight: updatingLayout.layout.inputHeight, reservedArea: updatingLayout.layout.reservedArea, onScreenNavigationHeight: windowOnScreenNavigationHeight(hostView: self.hostView, deviceMetrics: self.deviceMetrics, isLandscape: isLandscape), upperKeyboardInputPositionBound: updatingLayout.layout.upperKeyboardInputPositionBound, inVoiceOver: updatingLayout.layout.inVoiceOver)
                 
                 let childLayout = containedLayoutForWindowLayout(self.windowLayout, deviceMetrics: self.deviceMetrics)
                 let childLayoutUpdated = self.updatedContainerLayout != childLayout
@@ -1192,10 +1592,8 @@ public class Window1 {
                     coveringView.updateLayout(self.windowLayout.size)
                 }
                 
-                if let image = self.badgeView.image {
-                    self.updateBadgeVisibility()
-                    self.badgeView.frame = CGRect(origin: CGPoint(x: floorToScreenPixels((self.windowLayout.size.width - image.size.width) / 2.0), y: self.deviceMetrics.sgAppBadgeOffset(statusBarHeight: self.windowLayout.statusBarHeight)), size: image.size)
-                }
+                // MARK: NAGRAM
+                self.updateBadgeLayout()
             }
         }
     }
@@ -1244,6 +1642,11 @@ public class Window1 {
     }
     
     private func panGestureBegan(location: CGPoint) {
+        // A new touch sequence: whatever the previous one did to the keyboard is no longer "current".
+        // Cleared BEFORE the guards below, so a sequence that never becomes a keyboard drag still
+        // clears a `true` left by the one before it.
+        self.dismissedKeyboardByCurrentGestureValue = false
+        
         if self.windowLayout.upperKeyboardInputPositionBound != nil {
             return
         }
@@ -1335,6 +1738,11 @@ public class Window1 {
         }
         
         if canDismiss, let inputHeight = self.windowLayout.inputHeight, currentLocation.y + (self.keyboardGestureAccessoryHeight ?? 0.0) > self.windowLayout.size.height - inputHeight {
+            // This release spent the finger's downward motion on the keyboard. Published for the
+            // duration of the touch sequence so a scroll view released by the SAME finger — its pan
+            // reports `.ended` later, in action dispatch — can decline to also fling its content.
+            self.dismissedKeyboardByCurrentGestureValue = true
+            
             let springDuration: CGFloat
             if #available(iOS 26.0, *) {
                 springDuration = 0.3832
@@ -1441,6 +1849,13 @@ private class CustomDimController: ViewController {
             super.init()
             
             self.backgroundColor = .black
+        }
+        
+        override func didLoad() {
+            super.didLoad()
+            
+            // Lets traceVisibility(ignoringScreenDimOverlay: true) look through this overlay.
+            self.layer.name = screenDimOverlayLayerName
         }
     }
     override init(navigationBarPresentationData: NavigationBarPresentationData?) {

@@ -1,12 +1,9 @@
-// MARK: Swiftgram
-import SGSimpleSettings
 import Foundation
 import UIKit
 import Intents
 import TelegramPresentationData
 import TelegramUIPreferences
 import SwiftSignalKit
-import Postbox
 import TelegramCore
 import Display
 import LegacyComponents
@@ -35,6 +32,9 @@ import PhoneNumberFormat
 import AttachmentUI
 import MinimizedContainer
 import BrowserUI
+import NewsFeedSupport
+import NagramSettings
+import NagramSettingsSignal
 
 final class UnauthorizedApplicationContext {
     let sharedContext: SharedAccountContextImpl
@@ -139,10 +139,21 @@ final class AuthorizedApplicationContext {
     }
     
     var applicationBadge: Signal<Int32, NoError> {
-        return renderedTotalUnreadCount(accountManager: self.context.sharedContext.accountManager, engine: self.context.engine)
-        |> map {
-            $0.0
+        let accountManager = self.context.sharedContext.accountManager
+        return combineLatest(
+            renderedTotalUnreadCount(accountManager: accountManager, engine: self.context.engine),
+            accountManager.sharedData(keys: [ApplicationSpecificSharedDataKeys.inAppNotificationSettings]),
+            nagramRegexFiltersSignal()
+        )
+        |> mapToSignal { [context = self.context, nagramFilteredUnreadCache = self.nagramFilteredUnreadCache] renderedCount, sharedData, _ -> Signal<Int32, NoError> in
+            let inAppSettings = sharedData.entries[ApplicationSpecificSharedDataKeys.inAppNotificationSettings]?.get(InAppNotificationSettings.self) ?? .defaultSettings
+            // MARK: NAGRAM — 从桌面角标中扣除被消息屏蔽规则隐藏的未读消息。
+            return context.engine.messages.nagramFilteredUnreadBadgeAdjustment(cache: nagramFilteredUnreadCache, includeTags: inAppSettings.totalUnreadCountIncludeTags, countsChats: inAppSettings.totalUnreadCountDisplayCategory == .chats)
+            |> map { adjustment -> Int32 in
+                return max(0, renderedCount.0 - adjustment)
+            }
         }
+        |> distinctUntilChanged
     }
     
     let isReady = Promise<Bool>()
@@ -153,12 +164,15 @@ final class AuthorizedApplicationContext {
     
     private var applicationInForegroundDisposable: Disposable?
     
-    private var showContactsTab: Bool
     private var showCallsTab: Bool
     private var showCallsTabDisposable: Disposable?
+    private var showNewsTab: Bool
+    private var showNewsTabDisposable: Disposable?
     private var enablePostboxTransactionsDiposable: Disposable?
-    
-    init(sharedApplicationContext: SharedApplicationContext, mainWindow: Window1, context: AccountContextImpl, accountManager: AccountManager<TelegramAccountManagerTypes>, showContactsTab: Bool, showCallsTab: Bool, reinitializedNotificationSettings: @escaping () -> Void) {
+    private var nagramAutoReadFilteredDisposable: Disposable? // MARK: NAGRAM
+    private let nagramFilteredUnreadCache = NagramFilteredUnreadCache() // MARK: NAGRAM
+
+    init(sharedApplicationContext: SharedApplicationContext, mainWindow: Window1, context: AccountContextImpl, accountManager: AccountManager<TelegramAccountManagerTypes>, showCallsTab: Bool, reinitializedNotificationSettings: @escaping () -> Void) {
         self.sharedApplicationContext = sharedApplicationContext
         
         setupLegacyComponents(context: context)
@@ -168,10 +182,9 @@ final class AuthorizedApplicationContext {
         self.lockedCoveringView = LockedWindowCoveringView(theme: presentationData.theme)
         
         self.context = context
-        
-        self.showContactsTab = showContactsTab
-        
+
         self.showCallsTab = showCallsTab
+        self.showNewsTab = isNewsFeedEnabled(appConfiguration: context.currentAppConfiguration.with { $0 })
         
         self.notificationController = NotificationContainerController(context: context)
         
@@ -254,7 +267,7 @@ final class AuthorizedApplicationContext {
         }
         
         if self.rootController.rootTabController == nil {
-            self.rootController.addRootControllers(hidePhoneInSettings: SGSimpleSettings.shared.hidePhoneInSettings, showContactsTab: self.showContactsTab, showCallsTab: self.showCallsTab)
+            self.rootController.addRootControllers(showCallsTab: self.showCallsTab, showNewsTab: self.showNewsTab)
         }
         if let tabsController = self.rootController.viewControllers.first as? TabBarController, !tabsController.controllers.isEmpty, tabsController.selectedIndex >= 0 {
             let controller = tabsController.controllers[tabsController.selectedIndex]
@@ -297,7 +310,7 @@ final class AuthorizedApplicationContext {
 
         let engine = context.engine
         self.notificationMessagesDisposable.set((context.account.stateManager.notificationMessages
-        |> mapToSignal { messageList -> Signal<[([Message], PeerGroupId, Bool, MessageHistoryThreadData?)], NoError> in
+        |> mapToSignal { messageList in
             return engine.data.get(EngineDataMap(
                 messageList.compactMap { item -> TelegramEngine.EngineData.Item.Messages.ChatListIndex? in
                     if let message = item.0.first {
@@ -307,7 +320,7 @@ final class AuthorizedApplicationContext {
                     }
                 }
             ))
-            |> map { chatListIndexMap -> [([Message], PeerGroupId, Bool, MessageHistoryThreadData?)] in
+            |> map { chatListIndexMap in
                 return messageList.filter { item in
                     guard let message = item.0.first else {
                         return false
@@ -791,10 +804,13 @@ final class AuthorizedApplicationContext {
             }
         }
         self.context.account.importableContacts.set(optionalImportableContacts)
-        self.context.sharedContext.deviceContactPhoneNumbers.set(optionalImportableContacts
+        // MARK: NAGRAM — importable() emits nothing while contacts access is undetermined, and the chat history
+        // waits for these numbers before its first transition, so no chat could open. Start from no numbers.
+        self.context.sharedContext.deviceContactPhoneNumbers.set(.single(Set())
+        |> then(optionalImportableContacts
         |> map { contacts in
             return Set(contacts.keys.map { cleanPhoneNumber($0.rawValue) })
-        })
+        }))
         
         let previousTheme = Atomic<PresentationTheme?>(value: nil)
         self.presentationDataDisposable = (context.sharedContext.presentationData
@@ -808,31 +824,52 @@ final class AuthorizedApplicationContext {
         })
         
         let showCallsTabSignal = context.sharedContext.accountManager.sharedData(keys: [ApplicationSpecificSharedDataKeys.callListSettings])
-        |> map { sharedData -> (Bool, Bool) in
-            var showCallsTabValue = CallListSettings.defaultSettings.showTab
-            var showContactsTabValue = CallListSettings.defaultSettings.showContactsTab
+        |> map { sharedData -> Bool in
+            var value = CallListSettings.defaultSettings.showTab
             if let settings = sharedData.entries[ApplicationSpecificSharedDataKeys.callListSettings]?.get(CallListSettings.self) {
-                showCallsTabValue = settings.showTab
-                showContactsTabValue = settings.showContactsTab
+                value = settings.showTab
             }
-            return (showContactsTabValue, showCallsTabValue)
+            return value
         }
-        self.showCallsTabDisposable = (showCallsTabSignal |> deliverOnMainQueue).start(next: { [weak self] showContactsTabValue, showCallsTabValue in
+        self.showCallsTabDisposable = (showCallsTabSignal |> deliverOnMainQueue).start(next: { [weak self] value in
             if let strongSelf = self {
-                var needControllersUpdate = false
-                if strongSelf.showCallsTab != showCallsTabValue {
-                    needControllersUpdate = true
-                    strongSelf.showCallsTab = showCallsTabValue
-                }
-                if strongSelf.showContactsTab != showContactsTabValue {
-                    needControllersUpdate = true
-                    strongSelf.showContactsTab = showContactsTabValue
-                }
-                if needControllersUpdate {
-                    strongSelf.rootController.updateRootControllers(showContactsTab: showContactsTabValue, showCallsTab: showCallsTabValue)
+                if strongSelf.showCallsTab != value {
+                    strongSelf.showCallsTab = value
+                    strongSelf.rootController.updateRootControllers(showCallsTab: value, showNewsTab: strongSelf.showNewsTab)
                 }
             }
         })
+
+        self.showNewsTabDisposable = (context.appConfiguration
+        |> map { appConfiguration -> Bool in
+            return isNewsFeedEnabled(appConfiguration: appConfiguration)
+        }
+        |> distinctUntilChanged
+        |> deliverOnMainQueue).start(next: { [weak self] value in
+            guard let self, self.showNewsTab != value else {
+                return
+            }
+            self.showNewsTab = value
+            self.rootController.updateRootControllers(showCallsTab: self.showCallsTab, showNewsTab: value)
+        })
+
+        // MARK: NAGRAM — 被过滤的消息自动已读：未读变化或规则变化后（合并一秒内的变化）扫一遍，只在开关打开时运行。
+        // 扫描与角标共用缓存，只重读有变化的聊天。
+        let nagramEngine = self.context.engine
+        let nagramFilteredUnreadCache = self.nagramFilteredUnreadCache
+        self.nagramAutoReadFilteredDisposable = (combineLatest(
+            nagramBoolSignal("nagram.regexFilters.autoReadHidden", defaultValue: false),
+            nagramRegexFiltersSignal(),
+            nagramEngine.data.subscribe(TelegramEngine.EngineData.Item.Messages.TotalReadCounters())
+        )
+        |> mapToSignal { enabled, _, _ -> Signal<Int, NoError> in
+            guard enabled else {
+                return .complete()
+            }
+            return .complete()
+            |> delay(1.0, queue: Queue.concurrentDefaultQueue())
+            |> then(nagramEngine.messages.nagramMarkFullyFilteredChatsAsRead(cache: nagramFilteredUnreadCache))
+        }).start()
         
         self.rootController.setForceInCallStatusBar((self.context.sharedContext as! SharedAccountContextImpl).currentCallStatusBarNode)
         if let groupCallController = self.context.sharedContext.currentGroupCallController as? VoiceChatController {
@@ -845,6 +882,8 @@ final class AuthorizedApplicationContext {
     
     deinit {
         self.context.account.postbox.clearCaches()
+        self.showNewsTabDisposable?.dispose()
+        self.nagramAutoReadFilteredDisposable?.dispose() // MARK: NAGRAM
         self.context.account.shouldKeepOnlinePresence.set(.single(false))
         self.context.account.shouldBeServiceTaskMaster.set(.single(.never))
         self.loggedOutDisposable.dispose()
@@ -867,7 +906,7 @@ final class AuthorizedApplicationContext {
         self.rootController.pushViewController(notificationsAndSoundsController(context: self.context, exceptionsList: nil))
     }
     
-    func startCall(peerId: PeerId, isVideo: Bool) {
+    func startCall(peerId: EnginePeer.Id, isVideo: Bool) {
         guard let appLockContext = self.context.sharedContext.appLockContext as? AppLockContextImpl else {
             return
         }
@@ -884,7 +923,7 @@ final class AuthorizedApplicationContext {
         }))
     }
     
-    func openChatWithPeerId(peerId: PeerId, threadId: Int64?, messageId: MessageId? = nil, activateInput: Bool = false, storyId: StoryId?, openAppIfAny: Bool = false, alwaysKeepMessageId: Bool = false) {
+    func openChatWithPeerId(peerId: EnginePeer.Id, threadId: Int64?, messageId: EngineMessage.Id? = nil, activateInput: Bool = false, storyId: EngineStoryId?, openAppIfAny: Bool = false, alwaysKeepMessageId: Bool = false) {
         if let storyId {
             var controllers = self.rootController.viewControllers
             controllers = controllers.filter { c in
@@ -897,7 +936,7 @@ final class AuthorizedApplicationContext {
             
             self.rootController.chatListController?.openStoriesFromNotification(peerId: storyId.peerId, storyId: storyId.id)
         } else {
-            var visiblePeerId: PeerId?
+            var visiblePeerId: EnginePeer.Id?
             if let controller = self.rootController.topViewController as? ChatControllerImpl, controller.chatLocation.peerId == peerId, controller.chatLocation.threadId == threadId {
                 visiblePeerId = peerId
             }

@@ -71,8 +71,6 @@ public final class ChatPanelInterfaceInteraction {
     }
     
     public let setupReplyMessage: (EngineMessage.Id?, EngineMessageReplyInnerSubject?, @escaping (ContainedViewLayoutTransition, @escaping () -> Void) -> Void) -> Void
-    public let sgSelectLastWordIfIdle: () -> Void
-    public let sgSetNewLine: () -> Void
     public let setupEditMessage: (EngineMessage.Id?, @escaping (ContainedViewLayoutTransition) -> Void) -> Void
     public let beginMessageSelection: ([EngineMessage.Id], @escaping (ContainedViewLayoutTransition) -> Void) -> Void
     public let cancelMessageSelection: (ContainedViewLayoutTransition) -> Void
@@ -81,9 +79,12 @@ public final class ChatPanelInterfaceInteraction {
     public let reportMessages: ([EngineRawMessage], ContextControllerProtocol?) -> Void
     public let blockMessageAuthor: (EngineRawMessage, ContextControllerProtocol?) -> Void
     public let deleteMessages: ([EngineRawMessage], ContextControllerProtocol?, @escaping (ContextMenuActionResult) -> Void) -> Void
-    public let forwardSelectedMessages: (String?) -> Void
+    public let forwardSelectedMessages: () -> Void
     public let forwardCurrentForwardMessages: () -> Void
-    public let forwardMessages: ([EngineRawMessage], String?) -> Void
+    public let forwardMessages: ([EngineRawMessage]) -> Void
+    public let forwardMessagesWithOptions: ([EngineRawMessage], ChatInterfaceForwardOptionsState?) -> Void
+    public let saveMessagesToSavedMessages: ([EngineRawMessage]) -> Void
+    public let replyPrivately: ((EngineRawMessage) -> Void)? // MARK: NAGRAM — 私下回复
     public let updateForwardOptionsState: ((ChatInterfaceForwardOptionsState) -> ChatInterfaceForwardOptionsState) -> Void
     public let presentForwardOptions: (UIView) -> Void
     public let presentReplyOptions: (UIView) -> Void
@@ -115,6 +116,7 @@ public final class ChatPanelInterfaceInteraction {
     public let beginMediaRecording: (Bool) -> Void
     public let finishMediaRecording: (ChatFinishMediaRecordingAction) -> Void
     public let stopMediaRecording: () -> Void
+    public let stopIncomingStreamingMessage: () -> Void
     public let lockMediaRecording: () -> Void
     public let resumeMediaRecording: () -> Void
     public let deleteRecordedMedia: () -> Void
@@ -214,9 +216,12 @@ public final class ChatPanelInterfaceInteraction {
         reportMessages: @escaping ([EngineRawMessage], ContextControllerProtocol?) -> Void,
         blockMessageAuthor: @escaping (EngineRawMessage, ContextControllerProtocol?) -> Void,
         deleteMessages: @escaping ([EngineRawMessage], ContextControllerProtocol?, @escaping (ContextMenuActionResult) -> Void) -> Void,
-        forwardSelectedMessages: @escaping (String?) -> Void,
+        forwardSelectedMessages: @escaping () -> Void,
         forwardCurrentForwardMessages: @escaping () -> Void,
-        forwardMessages: @escaping ([EngineRawMessage], String?) -> Void,
+        forwardMessages: @escaping ([EngineRawMessage]) -> Void,
+        forwardMessagesWithOptions: (([EngineRawMessage], ChatInterfaceForwardOptionsState?) -> Void)? = nil,
+        saveMessagesToSavedMessages: (([EngineRawMessage]) -> Void)? = nil,
+        replyPrivately: ((EngineRawMessage) -> Void)? = nil, // MARK: NAGRAM
         updateForwardOptionsState: @escaping ((ChatInterfaceForwardOptionsState) -> ChatInterfaceForwardOptionsState) -> Void,
         presentForwardOptions: @escaping (UIView) -> Void,
         presentReplyOptions: @escaping (UIView) -> Void,
@@ -248,6 +253,7 @@ public final class ChatPanelInterfaceInteraction {
         beginMediaRecording: @escaping (Bool) -> Void,
         finishMediaRecording: @escaping (ChatFinishMediaRecordingAction) -> Void,
         stopMediaRecording: @escaping () -> Void,
+        stopIncomingStreamingMessage: @escaping () -> Void,
         lockMediaRecording: @escaping () -> Void,
         resumeMediaRecording: @escaping () -> Void,
         deleteRecordedMedia: @escaping () -> Void,
@@ -349,6 +355,11 @@ public final class ChatPanelInterfaceInteraction {
         self.forwardSelectedMessages = forwardSelectedMessages
         self.forwardCurrentForwardMessages = forwardCurrentForwardMessages
         self.forwardMessages = forwardMessages
+        self.forwardMessagesWithOptions = forwardMessagesWithOptions ?? { messages, _ in
+            forwardMessages(messages)
+        }
+        self.saveMessagesToSavedMessages = saveMessagesToSavedMessages ?? forwardMessages
+        self.replyPrivately = replyPrivately // MARK: NAGRAM
         self.updateForwardOptionsState = updateForwardOptionsState
         self.presentForwardOptions = presentForwardOptions
         self.presentReplyOptions = presentReplyOptions
@@ -380,6 +391,7 @@ public final class ChatPanelInterfaceInteraction {
         self.beginMediaRecording = beginMediaRecording
         self.finishMediaRecording = finishMediaRecording
         self.stopMediaRecording = stopMediaRecording
+        self.stopIncomingStreamingMessage = stopIncomingStreamingMessage
         self.lockMediaRecording = lockMediaRecording
         self.resumeMediaRecording = resumeMediaRecording
         self.deleteRecordedMedia = deleteRecordedMedia
@@ -469,93 +481,6 @@ public final class ChatPanelInterfaceInteraction {
 
         self.chatController = chatController
         self.statuses = statuses
-        
-        // MARK: Swiftgram
-        self.sgSelectLastWordIfIdle = {
-            updateTextInputStateAndMode { current, inputMode in
-                // No changes to current selection
-                if !current.selectionRange.isEmpty {
-                    return (current, inputMode)
-                }
-                
-                let inputText = (current.inputText.mutableCopy() as? NSMutableAttributedString) ?? NSMutableAttributedString()
-                
-                // If text is empty or cursor is at the start, return current state
-                guard inputText.length > 0, current.selectionRange.lowerBound > 0 else {
-                    return (current, inputMode)
-                }
-                
-                let plainText = inputText.string
-                let nsString = plainText as NSString
-                
-                // Create character set for word boundaries
-                let wordBoundaries = CharacterSet.whitespacesAndNewlines
-                
-                // Start from cursor position instead of end of text
-                var endIndex = current.selectionRange.lowerBound - 1
-                
-                // Find last non-whitespace character before cursor
-                while endIndex >= 0 &&
-                      (nsString.substring(with: NSRange(location: endIndex, length: 1)) as NSString)
-                        .rangeOfCharacter(from: wordBoundaries).location != NSNotFound {
-                    endIndex -= 1
-                }
-                
-                // If we only had whitespace before cursor, return current state
-                guard endIndex >= 0 else {
-                    return (current, inputMode)
-                }
-                
-                // Find start of the current word by looking backwards for whitespace
-                var startIndex = endIndex
-                while startIndex > 0 {
-                    let char = nsString.substring(with: NSRange(location: startIndex - 1, length: 1))
-                    if (char as NSString).rangeOfCharacter(from: wordBoundaries).location != NSNotFound {
-                        break
-                    }
-                    startIndex -= 1
-                }
-                
-                // Create range for the word at cursor
-                let wordLength = endIndex - startIndex + 1
-                let wordRange = NSRange(location: startIndex, length: wordLength)
-                
-                // Create new selection range
-                let newSelectionRange = wordRange.location ..< (wordRange.location + wordLength)
-                
-                return (ChatTextInputState(inputText: inputText, selectionRange: newSelectionRange), inputMode)
-            }
-        }
-        self.sgSetNewLine = {
-            updateTextInputStateAndMode { current, inputMode in
-                let inputText = (current.inputText.mutableCopy() as? NSMutableAttributedString) ?? NSMutableAttributedString()
-                
-                // Check if there's selected text
-                let hasSelection = current.selectionRange.count > 0
-                
-                if hasSelection {
-                    // Move selected text to new line
-                    let selectedText = inputText.attributedSubstring(from: NSRange(current.selectionRange))
-                    let newLineAttr = NSAttributedString(string: "\n")
-                    
-                    // Insert newline and selected text
-                    inputText.replaceCharacters(in: NSRange(current.selectionRange), with: newLineAttr)
-                    inputText.insert(selectedText, at: current.selectionRange.lowerBound + 1)
-                    
-                    // Update selection range to end of moved text
-                    let newPosition = current.selectionRange.lowerBound + 1 + selectedText.length
-                    return (ChatTextInputState(inputText: inputText, selectionRange: newPosition ..< newPosition), inputMode)
-                } else {
-                    // Simple newline insertion at current position
-                    let attributedString = NSAttributedString(string: "\n")
-                    inputText.replaceCharacters(in: NSRange(current.selectionRange), with: attributedString)
-                    
-                    // Update cursor position
-                    let newPosition = current.selectionRange.lowerBound + attributedString.length
-                    return (ChatTextInputState(inputText: inputText, selectionRange: newPosition ..< newPosition), inputMode)
-                }
-            }
-        }
     }
     
     public convenience init(
@@ -573,9 +498,9 @@ public final class ChatPanelInterfaceInteraction {
         }, blockMessageAuthor: { _, _ in
         }, deleteMessages: { _, _, f in
             f(.default)
-        }, forwardSelectedMessages: { _ in
+        }, forwardSelectedMessages: {
         }, forwardCurrentForwardMessages: {
-        }, forwardMessages: { _, _ in
+        }, forwardMessages: { _ in
         }, updateForwardOptionsState: { _ in
         }, presentForwardOptions: { _ in
         }, presentReplyOptions: { _ in
@@ -606,6 +531,7 @@ public final class ChatPanelInterfaceInteraction {
         }, beginMediaRecording: { _ in
         }, finishMediaRecording: { _ in
         }, stopMediaRecording: {
+        }, stopIncomingStreamingMessage: {
         }, lockMediaRecording: {
         }, resumeMediaRecording: {
         }, deleteRecordedMedia: {

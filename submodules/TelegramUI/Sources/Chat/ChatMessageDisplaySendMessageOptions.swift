@@ -1,7 +1,3 @@
-// MARK: Swiftgram
-import SGSimpleSettings
-import TextFormat
-import TranslateUI
 import Foundation
 import UIKit
 import AsyncDisplayKit
@@ -16,6 +12,14 @@ import TopMessageReactions
 import ReactionSelectionNode
 import ChatControllerInteraction
 import ChatSendAudioMessageContextPreview
+import TextFormat
+import OverlayStatusController
+import PresentationDataUtils
+import UndoUI
+// MARK: NAGRAM
+import NagramSettings
+import NagramStrings
+import NagramTranslate
 
 extension ChatSendMessageEffect {
     convenience init(_ effect: ChatSendMessageActionSheetController.SendParameters.Effect) {
@@ -29,11 +33,11 @@ extension ChatSendMessageEffect {
 // shown through the rich preview (`.quotesRequireRichContent`), so a quote-bearing message previews
 // as a rich bubble. Returns nil for plain / quote-free entity-expressible content, empty content, or
 // when a media preview is already shown (media-preview-wins).
-private func makeRichTextSendPreview(context: AccountContext, content: ChatInputContent, mediaPreview: ChatSendMessageContextScreenMediaPreview?) -> ChatSendMessageContextScreenRichTextPreview? {
+private func makeRichTextSendPreview(context: AccountContext, peerId: EnginePeer.Id?, content: ChatInputContent, mediaPreview: ChatSendMessageContextScreenMediaPreview?) -> ChatSendMessageContextScreenRichTextPreview? { // MARK: NAGRAM
     guard mediaPreview == nil, !content.isEmpty, !content.isEntityExpressible(options: [.quotesRequireRichContent]) else {
         return nil
     }
-    return ChatSendMessageRichTextPreview(context: context, instantPage: instantPage(from: content))
+    return ChatSendMessageRichTextPreview(context: context, peerId: peerId, instantPage: instantPage(from: content))
 }
 
 func chatMessageDisplaySendMessageOptions(selfController: ChatControllerImpl, node: ASDisplayNode, gesture: ContextGesture) {
@@ -100,47 +104,6 @@ func chatMessageDisplaySendMessageOptions(selfController: ChatControllerImpl, no
             return
         }
         
-        // MARK: Swiftgram
-        let outgoingMessageTranslateToLang = SGSimpleSettings.shared.outgoingLanguageTranslation[SGSimpleSettings.makeOutgoingLanguageTranslationKey(accountId: selfController.context.account.peerId.id._internalGetInt64Value(), peerId: peer.id.id._internalGetInt64Value())] ?? selfController.contentData?.state.predictedChatLanguage
-                
-        let sgTranslationContext: (outgoingMessageTranslateToLang: String?, translate: (() -> Void)?, changeTranslationLanguage: (() -> ())?) = (outgoingMessageTranslateToLang: outgoingMessageTranslateToLang, translate: { [weak selfController] in
-            guard let selfController else { return }
-            let textToTranslate = selfController.presentationInterfaceState.interfaceState.effectiveInputState.inputText.string
-            let textEntities = selfController.presentationInterfaceState.interfaceState.synchronizeableInputState?.entities ?? []
-            if let outgoingMessageTranslateToLang = outgoingMessageTranslateToLang {
-                let _ = (selfController.context.engine.messages.translate(text: textToTranslate, toLang: outgoingMessageTranslateToLang, entities: textEntities) |> deliverOnMainQueue).start(next: { [weak selfController] translatedTextAndEntities in
-                    guard let selfController, let translatedTextAndEntities else { return }
-                    let newInputText = chatInputStateStringWithAppliedEntities(translatedTextAndEntities.0, entities: translatedTextAndEntities.1)
-                    let newTextInputState = ChatTextInputState(inputText: newInputText, selectionRange: 0 ..< newInputText.length)
-                    selfController.updateChatPresentationInterfaceState(interactive: true, { state in
-                        return state.updatedInterfaceState { interfaceState in
-                            return interfaceState.withUpdatedEffectiveInputState(newTextInputState)
-                        }
-                    })
-                })
-            }
-        }, changeTranslationLanguage: { [weak selfController] in
-            guard let selfController else {
-                return
-            }
-            let controller = sgOutgoingTranslationLanguageSelectionController(context: selfController.context, selectedLanguage: outgoingMessageTranslateToLang, completion: { [weak selfController] toLang in
-                guard let selfController, let peerId = selfController.chatLocation.peerId else {
-                    return
-                }
-                var langCode = toLang
-                if langCode == "nb" {
-                    langCode = "no"
-                } else if langCode == "pt-br" {
-                    langCode = "pt"
-                }
-                SGSimpleSettings.shared.outgoingLanguageTranslation[SGSimpleSettings.makeOutgoingLanguageTranslationKey(accountId: selfController.context.account.peerId.id._internalGetInt64Value(), peerId: peerId.id._internalGetInt64Value())] = langCode
-                Queue.mainQueue().after(0.35) {
-                    chatMessageDisplaySendMessageOptions(selfController: selfController, node: node, gesture: gesture)
-                }
-            })
-            selfController.push(controller)
-        })
-        
         if let editMessage = selfController.presentationInterfaceState.interfaceState.editMessage {
             if editMessages.isEmpty {
                 return
@@ -179,7 +142,6 @@ func chatMessageDisplaySendMessageOptions(selfController: ChatControllerImpl, no
             }
             
             let controller = makeChatSendMessageActionSheetController(
-                sgTranslationContext: sgTranslationContext,
                 initialData: initialData,
                 context: selfController.context,
                 updatedPresentationData: selfController.updatedPresentationData,
@@ -232,7 +194,7 @@ func chatMessageDisplaySendMessageOptions(selfController: ChatControllerImpl, no
                 reactionItems: nil,
                 availableMessageEffects: nil,
                 isPremium: hasPremium,
-                richTextPreview: makeRichTextSendPreview(context: selfController.context, content: editMessage.inputState.content, mediaPreview: mediaPreview)
+                richTextPreview: makeRichTextSendPreview(context: selfController.context, peerId: selfController.chatLocation.peerId, content: editMessage.inputState.content, mediaPreview: mediaPreview) // MARK: NAGRAM
             )
             selfController.sendMessageActionsController = controller
             if layout.isNonExclusive {
@@ -271,8 +233,53 @@ func chatMessageDisplaySendMessageOptions(selfController: ChatControllerImpl, no
                 }
             }
 
+            // MARK: NAGRAM — 发送前翻译输入内容(NAG-75):开关开启、输入非空且 entity-expressible 时提供翻译回填闭包
+            var nagramTranslateInput: (() -> Void)?
+            if NagramSettings.shared.translateBeforeSend {
+                let composeInputState = selfController.presentationInterfaceState.interfaceState.composeInputState
+                if !composeInputState.inputText.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, composeInputState.content.isEntityExpressible(options: [.quotesRequireRichContent]) {
+                    nagramTranslateInput = { [weak selfController] in
+                        guard let selfController else {
+                            return
+                        }
+                        let inputText = selfController.presentationInterfaceState.interfaceState.composeInputState.inputText
+                        let entities = generateChatInputTextEntities(inputText)
+                        let statusController = OverlayStatusController(theme: selfController.presentationData.theme, type: .loading(cancelled: nil))
+                        selfController.present(statusController, in: .window(.root))
+                        let presentTranslationFailed: (ChatControllerImpl) -> Void = { selfController in
+                            selfController.controllerInteraction?.displayUndo(.info(title: nil, text: ngI18n("Nagram.TranslateBeforeSend.Failed", selfController.presentationData.strings.baseLanguageCode), timeout: nil, customUndoText: nil))
+                        }
+                        let _ = (NagramTranslateService(context: selfController.context).translate(
+                            text: inputText.string,
+                            toLang: NagramSettings.shared.translateBeforeSendTargetLang,
+                            entities: entities
+                        )
+                        |> deliverOnMainQueue).startStandalone(next: { [weak selfController, weak statusController] result in
+                            statusController?.dismiss()
+                            guard let selfController else {
+                                return
+                            }
+                            guard let (translatedText, translatedEntities) = result, !translatedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                                presentTranslationFailed(selfController)
+                                return
+                            }
+                            selfController.updateChatPresentationInterfaceState(animated: true, interactive: true, { state in
+                                return state.updatedInterfaceState { interfaceState in
+                                    return interfaceState.withUpdatedEffectiveInputState(ChatTextInputState(inputText: chatInputStateStringWithAppliedEntities(translatedText, entities: translatedEntities)))
+                                }
+                            })
+                        }, error: { [weak selfController, weak statusController] _ in
+                            statusController?.dismiss()
+                            guard let selfController else {
+                                return
+                            }
+                            presentTranslationFailed(selfController)
+                        })
+                    }
+                }
+            }
+
             let controller = makeChatSendMessageActionSheetController(
-                sgTranslationContext: sgTranslationContext,
                 initialData: initialData,
                 context: selfController.context,
                 updatedPresentationData: selfController.updatedPresentationData,
@@ -298,7 +305,8 @@ func chatMessageDisplaySendMessageOptions(selfController: ChatControllerImpl, no
                     currentPrice: nil,
                     hasTimers: false,
                     sendPaidMessageStars: selfController.presentationInterfaceState.sendPaidMessageStars,
-                    isMonoforum: selfController.presentationInterfaceState.renderedPeer?.peer?.isMonoForum ?? false
+                    isMonoforum: selfController.presentationInterfaceState.renderedPeer?.peer?.isMonoForum ?? false,
+                    nagramTranslateInput: nagramTranslateInput // MARK: NAGRAM
                 )),
                 hasEntityKeyboard: hasEntityKeyboard,
                 gesture: gesture,
@@ -352,7 +360,7 @@ func chatMessageDisplaySendMessageOptions(selfController: ChatControllerImpl, no
                     if case .customChatContents = selfController.presentationInterfaceState.subject {
                         return nil
                     }
-                    return makeRichTextSendPreview(context: selfController.context, content: selfController.presentationInterfaceState.interfaceState.composeInputState.content, mediaPreview: mediaPreview)
+                    return makeRichTextSendPreview(context: selfController.context, peerId: selfController.chatLocation.peerId, content: selfController.presentationInterfaceState.interfaceState.composeInputState.content, mediaPreview: mediaPreview) // MARK: NAGRAM
                 }()
             )
             selfController.sendMessageActionsController = controller

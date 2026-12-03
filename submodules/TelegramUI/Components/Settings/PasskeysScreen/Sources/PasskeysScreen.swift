@@ -59,6 +59,18 @@ final class PasskeysScreenComponent: Component {
 
         private var passkeysData: [TelegramPasskey]?
         private var loadPasskeysDataDisposable: Disposable?
+
+        // MARK: NAGRAM
+        private var currentAuthorizationController: ASAuthorizationController?
+        private var currentAuthorizationPresentationAnchor: ASPresentationAnchor?
+
+        // MARK: NAGRAM
+        private var canUsePlatformPasskeys: Bool {
+            guard let bundleIdentifier = Bundle.main.bundleIdentifier else {
+                return false
+            }
+            return bundleIdentifier == "ph.telegra.Telegraph" || bundleIdentifier == "org.telegram.Telegram-iOS"
+        }
         
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -74,7 +86,13 @@ final class PasskeysScreenComponent: Component {
         
         func authorizationController(controller: ASAuthorizationController, didCompleteWithAuthorization authorization: ASAuthorization) {
             Task { @MainActor [weak self] in
-                guard let self, let component = self.component else {
+                guard let self else {
+                    return
+                }
+                self.currentAuthorizationController = nil
+                self.currentAuthorizationPresentationAnchor = nil
+
+                guard let component = self.component else {
                     return
                 }
                 
@@ -98,6 +116,8 @@ final class PasskeysScreenComponent: Component {
                                 self.passkeysData?.insert(passkey, at: 0)
                                 component.passkeysDataUpdated(self.passkeysData ?? [])
                                 self.state?.updated(transition: .easeInOut(duration: 0.25))
+                                // MARK: NAGRAM
+                                component.completion()
                             }
                         }
                     }
@@ -106,14 +126,45 @@ final class PasskeysScreenComponent: Component {
         }
 
         func authorizationController(controller: ASAuthorizationController, didCompleteWithError error: any Error) {
-            
-        }
-        
-        func presentationAnchor(for controller: ASAuthorizationController) -> ASPresentationAnchor {
-            guard let windowScene = self.window?.windowScene else {
-                preconditionFailure()
+            Task { @MainActor [weak self] in
+                self?.currentAuthorizationController = nil
+                self?.currentAuthorizationPresentationAnchor = nil
+                Logger.shared.log("Passkeys", "authorization error: \(error)")
             }
-            return ASPresentationAnchor(windowScene: windowScene)
+        }
+
+        // MARK: NAGRAM
+        private func currentPresentationAnchor() -> ASPresentationAnchor? {
+            if let window = self.window, !window.isHidden {
+                return window
+            }
+            if let window = self.environment?.controller()?.view.window, !window.isHidden {
+                return window
+            }
+            if let window = self.component?.context.sharedContext.mainWindow?.viewController?.view.window, !window.isHidden {
+                return window
+            }
+            for case let windowScene as UIWindowScene in UIApplication.shared.connectedScenes {
+                guard windowScene.activationState == .foregroundActive || windowScene.activationState == .foregroundInactive else {
+                    continue
+                }
+                if let keyWindow = windowScene.windows.first(where: { $0.isKeyWindow && !$0.isHidden }) {
+                    return keyWindow
+                }
+                if let visibleWindow = windowScene.windows.first(where: { !$0.isHidden && $0.alpha > 0.0 }) {
+                    return visibleWindow
+                }
+            }
+            return nil
+        }
+
+        func presentationAnchor(for controller: ASAuthorizationController) -> ASPresentationAnchor {
+            // MARK: NAGRAM
+            if let window = self.currentAuthorizationPresentationAnchor ?? self.currentPresentationAnchor() {
+                return window
+            }
+            Logger.shared.log("Passkeys", "presentationAnchor requested without an attached window")
+            return ASPresentationAnchor(frame: .zero)
         }
 
         private func createPasskey() {
@@ -122,17 +173,11 @@ final class PasskeysScreenComponent: Component {
                     guard let self, let component = self.component else {
                         return
                     }
-                    // MARK: Swiftgram
-                    if let tgUrl = URL(string: "tg://settings/privacy") {
-                        UIApplication.shared.open(tgUrl, options: [:], completionHandler: { success in
-                            if !success, let tgDLUrl = URL(string: "https://get.telegram.org/") {
-                                    UIApplication.shared.open(tgDLUrl, options: [:], completionHandler: nil)
-                                }
-                            }
-                        )
+                    guard self.canUsePlatformPasskeys else {
+                        Logger.shared.log("Passkeys", "Skipping platform passkey registration for bundle without webcredentials entitlement")
+                        return
                     }
-                    if ({ return true }()) { return }
-                    //
+                    
                     let decodeBase64: (String) -> Data? = { string in
                         var string = string.replacingOccurrences(of: "-", with: "+")
                             .replacingOccurrences(of: "_", with: "/")
@@ -151,13 +196,12 @@ final class PasskeysScreenComponent: Component {
                     guard let pkDict = params["publicKey"] as? [String: Any] else {
                         return
                     }
-                    /* MARK: Swiftgram
                     guard let rp = pkDict["rp"] as? [String: Any] else {
                         return
                     }
                     guard let relyingPartyIdentifier = rp["id"] as? String else {
                         return
-                    }*/
+                    }
                     guard let challengeBase64 = pkDict["challenge"] as? String else {
                         return
                     }
@@ -176,15 +220,19 @@ final class PasskeysScreenComponent: Component {
                     guard let userName = user["name"] as? String else {
                         return
                     }
+                    guard let presentationAnchor = self.currentPresentationAnchor() else {
+                        Logger.shared.log("Passkeys", "Skipping platform passkey registration without an attached window")
+                        return
+                    }
                     
-                    let platformProvider = ASAuthorizationPlatformPublicKeyCredentialProvider(relyingPartyIdentifier: "swiftgram.app")
+                    let platformProvider = ASAuthorizationPlatformPublicKeyCredentialProvider(relyingPartyIdentifier: relyingPartyIdentifier)
                     let platformKeyRequest = platformProvider.createCredentialRegistrationRequest(challenge: challengeData, name: userName, userID: userId)
                     let authController = ASAuthorizationController(authorizationRequests: [platformKeyRequest])
                     authController.delegate = self
                     authController.presentationContextProvider = self
+                    self.currentAuthorizationController = authController
+                    self.currentAuthorizationPresentationAnchor = presentationAnchor
                     authController.performRequests()
-                    
-                    component.completion()
                 }
             }
         }
@@ -223,7 +271,7 @@ final class PasskeysScreenComponent: Component {
             component.passkeysDataUpdated(self.passkeysData ?? [])
             self.state?.updated(transition: .spring(duration: 0.4))
             
-            if #available(iOS 26.0, *) {
+            if #available(iOS 26.0, *), self.canUsePlatformPasskeys {
                 Task { @MainActor in
                     let updater = ASCredentialUpdater()
                     let decodeBase64: (String) -> Data? = { string in
@@ -238,14 +286,7 @@ final class PasskeysScreenComponent: Component {
                         do {
                             try await updater.reportUnknownPublicKeyCredential(relyingPartyIdentifier: "telegram.org", credentialID: credentialId)
                         } catch let e {
-                            Logger.shared.log("Passkeys", "reportUnknownPublicKeyCredential error: \(e). Retrying with another domain")
-                            // MARK: Swiftgram
-                            do {
-                                try await updater.reportUnknownPublicKeyCredential(relyingPartyIdentifier: "swiftgram.app", credentialID: credentialId)
-                            } catch let e {
-                                Logger.shared.log("Passkeys", "reportUnknownPublicKeyCredential error: \(e)")
-                            }
-                            //
+                            Logger.shared.log("Passkeys", "reportUnknownPublicKeyCredential error: \(e)")
                         }
                     }
                 }
@@ -284,6 +325,15 @@ final class PasskeysScreenComponent: Component {
 
             self.backgroundColor = environment.theme.list.plainBackgroundColor
 
+            // iPhone Duo: the content keeps clear of the side strip. The intro lays its content out in the band beside it
+            // (`listSideInsets`), but its bottom buttons span the strip, keeping clear only of a corner block at the
+            // bottom; the list, which draws its own background across the screen, insets each side by that side's safe
+            // inset. Equal insets keep the full-width layout, as before.
+            let insetsDiffer = environment.safeInsets.left != environment.safeInsets.right
+            let introFrame = CGRect(origin: CGPoint(), size: availableSize)
+            let listSideInsets: (left: CGFloat, right: CGFloat) = insetsDiffer ? (environment.safeInsets.left, environment.safeInsets.right) : (0.0, 0.0)
+            let introButtonSideInsets: (left: CGFloat, right: CGFloat) = insetsDiffer ? environment.bottomEdgeSideInsets() : (0.0, 0.0)
+
             if let passkeysData = self.passkeysData, passkeysData.isEmpty {
                 let intro: ComponentView<Empty>
                 var introTransition = transition
@@ -300,7 +350,8 @@ final class PasskeysScreenComponent: Component {
                         context: component.context,
                         theme: environment.theme,
                         strings: environment.strings,
-                        insets: UIEdgeInsets(top: environment.statusBarHeight + environment.navigationHeight, left: 0.0, bottom: environment.safeInsets.bottom, right: 0.0),
+                        insets: UIEdgeInsets(top: environment.statusBarHeight + environment.navigationHeight, left: listSideInsets.left, bottom: environment.safeInsets.bottom, right: listSideInsets.right),
+                        buttonSideInsets: UIEdgeInsets(top: 0.0, left: introButtonSideInsets.left, bottom: 0.0, right: introButtonSideInsets.right),
                         displaySkip: component.displaySkip,
                         createPasskeyAction: { [weak self] in
                             guard let self else {
@@ -317,14 +368,14 @@ final class PasskeysScreenComponent: Component {
                         }
                     )),
                     environment: {},
-                    containerSize: availableSize
+                    containerSize: introFrame.size
                 )
                 if let introView = intro.view {
                     if introView.superview == nil {
                         self.addSubview(introView)
                         introView.alpha = 0.0
                     }
-                    transition.setFrame(view: introView, frame: CGRect(origin: CGPoint(), size: availableSize))
+                    transition.setFrame(view: introView, frame: introFrame)
                     alphaTransition.setAlpha(view: introView, alpha: 1.0)
                 }
             } else {
@@ -354,7 +405,7 @@ final class PasskeysScreenComponent: Component {
                         context: component.context,
                         theme: environment.theme,
                         strings: environment.strings,
-                        insets: UIEdgeInsets(top: environment.statusBarHeight, left: 0.0, bottom: environment.safeInsets.bottom, right: 0.0),
+                        insets: UIEdgeInsets(top: environment.statusBarHeight, left: listSideInsets.left, bottom: environment.safeInsets.bottom, right: listSideInsets.right),
                         passkeys: passkeysData,
                         addPasskeyAction: { [weak self] in
                             guard let self else {

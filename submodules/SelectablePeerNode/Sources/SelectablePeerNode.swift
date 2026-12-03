@@ -90,6 +90,20 @@ public final class SelectablePeerNode: ASDisplayNode {
     private let iconView: ComponentView<Empty>
 
     public var toggleSelection: ((Bool) -> Void)?
+    
+    /// Opens the long-press menu without a gesture (a VoiceOver custom action); `false` when there is none.
+    public func openContextMenu() -> Bool {
+        guard let contextAction = self.contextAction else {
+            return false
+        }
+        contextAction(self.contextContainer, nil, nil)
+        return true
+    }
+    
+    /// The title shown under the avatar, for a host that describes the item to VoiceOver.
+    public var displayedTitle: String? {
+        return self.textNode.attributedText?.string
+    }
     public var contextAction: ((ASDisplayNode, ContextGesture?, CGPoint?) -> Void)? {
         didSet {
             self.contextContainer.isGestureEnabled = self.contextAction != nil
@@ -395,12 +409,6 @@ public final class SelectablePeerNode: ASDisplayNode {
         }
         
         self.setNeedsLayout()
-        self.isAccessibilityElement = true
-        self.accessibilityLabel = customTitle ?? text
-        self.accessibilityTraits = [.button]
-        if self.currentSelected {
-            self.accessibilityTraits.insert(.selected)
-        }
     }
     
     public func updateSelection(selected: Bool, animated: Bool) {
@@ -494,12 +502,6 @@ public final class SelectablePeerNode: ASDisplayNode {
                 checkNode.setSelected(false, animated: animated)
             }
             self.setNeedsLayout()
-        }
-        
-        if selected {
-            self.accessibilityTraits.insert(.selected)
-        } else {
-            self.accessibilityTraits.remove(.selected)
         }
     }
     

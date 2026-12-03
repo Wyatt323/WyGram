@@ -1,7 +1,8 @@
-import SGAppGroupIdentifier
+import WyGramSupport
 #if arch(arm64) || arch(x86_64)
 
 import UIKit
+import PasscodeCore
 import NotificationCenter
 import BuildConfig
 import WidgetItems
@@ -12,7 +13,6 @@ import Intents
 
 import OpenSSLEncryptionProvider
 import SwiftSignalKit
-import Postbox
 import TelegramCore
 import OpenSSLEncryptionProvider
 import WidgetItemsUtils
@@ -82,6 +82,9 @@ private func getCommonTimeline(friends: [Friend]?, in context: TimelineProviderC
     
     let baseAppBundleId = String(appBundleIdentifier[..<lastDotRange.lowerBound])
     
+    let appGroupName = "group.\(baseAppBundleId)"
+    try! PasscodeEnvironment.shared.configure(PasscodeConfiguration(appGroupIdentifier: appGroupName, processRole: .appExtension))
+    // MARK: NAGRAM — keep extensions on the explicitly shared WyGram account parent.
     let maybeAppGroupUrl = WyGramDirectShare.sharedAccountGroup()?.accountURL
     
     guard let appGroupUrl = maybeAppGroupUrl else {
@@ -91,7 +94,7 @@ private func getCommonTimeline(friends: [Friend]?, in context: TimelineProviderC
     
     let rootPath = rootPathForBasePath(appGroupUrl.path)
     
-    TempBox.initializeShared(basePath: rootPath, processType: "widget", launchSpecificId: Int64.random(in: Int64.min ... Int64.max))
+    EngineTempBox.initializeShared(basePath: rootPath, processType: "widget", launchSpecificId: Int64.random(in: Int64.min ... Int64.max))
     
     let logsPath = rootPath + "/logs/widget-logs"
     let _ = try? FileManager.default.createDirectory(atPath: logsPath, withIntermediateDirectories: true, attributes: nil)
@@ -101,7 +104,7 @@ private func getCommonTimeline(friends: [Friend]?, in context: TimelineProviderC
     initializeAccountManagement()
     
     let deviceSpecificEncryptionParameters = BuildConfig.deviceSpecificEncryptionParameters(rootPath, baseAppBundleId: baseAppBundleId)
-    let encryptionParameters = ValueBoxEncryptionParameters(forceEncryptionIfNoSet: false, key: ValueBoxEncryptionParameters.Key(data: deviceSpecificEncryptionParameters.key)!, salt: ValueBoxEncryptionParameters.Salt(data: deviceSpecificEncryptionParameters.salt)!)
+    let encryptionParameters = EngineValueBoxEncryptionParameters(forceEncryptionIfNoSet: false, key: EngineValueBoxEncryptionParameters.Key(data: deviceSpecificEncryptionParameters.key)!, salt: EngineValueBoxEncryptionParameters.Salt(data: deviceSpecificEncryptionParameters.salt)!)
     
     var itemsByAccount: [Int64: [(Int64, Friend)]] = [:]
     var itemOrder: [(Int64, Int64)] = []
@@ -129,7 +132,8 @@ private func getCommonTimeline(friends: [Friend]?, in context: TimelineProviderC
     
     var friendsByAccount: [Signal<[ParsedPeer], NoError>] = []
     for (accountId, items) in itemsByAccount {
-        friendsByAccount.append(accountTransaction(rootPath: rootPath, id: AccountRecordId(rawValue: accountId), encryptionParameters: encryptionParameters, isReadOnly: true, useCopy: false, transaction: { postbox, transaction -> [ParsedPeer] in
+        // MARK: NAGRAM — widget extension reads should use a temporary postbox copy to avoid colliding with Siri/main-app database opens.
+        friendsByAccount.append(accountTransaction(rootPath: rootPath, id: AccountRecordId(rawValue: accountId), encryptionParameters: encryptionParameters, isReadOnly: true, useCopy: true, transaction: { postbox, transaction -> [ParsedPeer] in
             guard let state = transaction.getState() as? AuthorizedAccountState else {
                 return []
             }
@@ -137,7 +141,7 @@ private func getCommonTimeline(friends: [Friend]?, in context: TimelineProviderC
             var result: [ParsedPeer] = []
             
             for (peerId, _) in items {
-                guard let peer = transaction.getPeer(PeerId(peerId)) else {
+                guard let peer = transaction.getPeer(EnginePeer.Id(peerId)) else {
                     continue
                 }
                 

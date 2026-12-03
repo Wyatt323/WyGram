@@ -2,7 +2,6 @@ import Foundation
 import UIKit
 import Display
 import SwiftSignalKit
-import Postbox
 import TelegramCore
 import TelegramPresentationData
 import TelegramUIPreferences
@@ -22,6 +21,8 @@ import AuthenticationServices
 import ChatTimerScreen
 import PasskeysScreen
 import ContextUI
+import NagramStrings // MARK: NAGRAM
+import NagramInAppSafari // MARK: NAGRAM
 
 private final class PrivacyAndSecurityControllerArguments {
     let account: Account
@@ -569,11 +570,11 @@ private final class PrivacyAndSecurityContextReferenceContentSource: ContextRefe
     }
 
     func transitionInfo() -> ContextControllerReferenceViewInfo? {
-        return ContextControllerReferenceViewInfo(referenceView: self.sourceView, contentAreaInScreenSpace: UIScreen.main.bounds, insets: UIEdgeInsets(top: -4.0, left: 0.0, bottom: -4.0, right: 0.0))
+        return ContextControllerReferenceViewInfo(referenceView: self.sourceView, contentAreaInScreenSpace: mainWindowScreenBounds, insets: UIEdgeInsets(top: -4.0, left: 0.0, bottom: -4.0, right: 0.0))
     }
 }
 
-private func countForSelectivePeers(_ peers: [PeerId: SelectivePrivacyPeer]) -> Int {
+private func countForSelectivePeers(_ peers: [EnginePeer.Id: SelectivePrivacyPeer]) -> Int {
     var result = 0
     for (_, peer) in peers {
         result += peer.userCount
@@ -1004,7 +1005,7 @@ public func privacyAndSecurityController(
 
     let arguments = PrivacyAndSecurityControllerArguments(account: context.account, openBlockedUsers: {
         pushControllerImpl?(blockedPeersController(context: context, blockedPeersContext: blockedPeersContext), true)
-    }, openLastSeenPrivacy: {
+    }, openLastSeenPrivacy: { [currentInfoDisposable] in
         let signal = privacySettingsPromise.get()
         |> take(1)
         |> deliverOnMainQueue
@@ -1027,7 +1028,7 @@ public func privacyAndSecurityController(
                 }), true)
             }
         }))
-    }, openGroupsPrivacy: {
+    }, openGroupsPrivacy: { [currentInfoDisposable] in
         let signal = privacySettingsPromise.get()
         |> take(1)
         |> deliverOnMainQueue
@@ -1054,7 +1055,7 @@ public func privacyAndSecurityController(
                 }), true)
             }
         }))
-    }, openVoiceCallPrivacy: {
+    }, openVoiceCallPrivacy: { [currentInfoDisposable] in
         let privacySignal = privacySettingsPromise.get()
         |> take(1)
         
@@ -1095,7 +1096,7 @@ public func privacyAndSecurityController(
                 }), true)
             }
         }))
-    }, openProfilePhotoPrivacy: {
+    }, openProfilePhotoPrivacy: { [currentInfoDisposable] in
         let signal = privacySettingsPromise.get()
         |> take(1)
         |> deliverOnMainQueue
@@ -1122,7 +1123,7 @@ public func privacyAndSecurityController(
                 }), true)
             }
         }))
-    }, openForwardPrivacy: {
+    }, openForwardPrivacy: { [currentInfoDisposable] in
         let signal = privacySettingsPromise.get()
         |> take(1)
         |> deliverOnMainQueue
@@ -1145,7 +1146,7 @@ public func privacyAndSecurityController(
                 }), true)
             }
         }))
-    }, openPhoneNumberPrivacy: {
+    }, openPhoneNumberPrivacy: { [currentInfoDisposable] in
         let signal = privacySettingsPromise.get()
         |> take(1)
         |> deliverOnMainQueue
@@ -1168,7 +1169,7 @@ public func privacyAndSecurityController(
                 }), true)
             }
         }))
-    }, openVoiceMessagePrivacy: {
+    }, openVoiceMessagePrivacy: { [currentInfoDisposable] in
         let signal = combineLatest(
             context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: context.account.peerId)),
             privacySettingsPromise.get()
@@ -1194,7 +1195,7 @@ public func privacyAndSecurityController(
                 }), true)
             }
         }))
-    }, openBioPrivacy: {
+    }, openBioPrivacy: { [currentInfoDisposable] in
         let signal = privacySettingsPromise.get()
         |> take(1)
         |> deliverOnMainQueue
@@ -1217,7 +1218,7 @@ public func privacyAndSecurityController(
                 }), true)
             }
         }))
-    }, openBirthdayPrivacy: {
+    }, openBirthdayPrivacy: { [currentInfoDisposable] in
         let signal = privacySettingsPromise.get()
         |> take(1)
         |> deliverOnMainQueue
@@ -1240,7 +1241,7 @@ public func privacyAndSecurityController(
                 }), true)
             }
         }))
-    }, openSavedMusicPrivacy: {
+    }, openSavedMusicPrivacy: { [currentInfoDisposable] in
         let signal = privacySettingsPromise.get()
         |> take(1)
         |> deliverOnMainQueue
@@ -1264,10 +1265,12 @@ public func privacyAndSecurityController(
             }
         }))
     }, openPasscode: {
-        let _ = passcodeOptionsAccessController(context: context, pushController: { controller in
+        let _ = passcodeOptionsAccessController(context: context, replaceController: { controller in
             replaceTopControllerImpl?(controller)
-        }, completion: { _ in
-            replaceTopControllerImpl?(passcodeOptionsController(context: context))
+        }, authorizationCompleted: { result in
+            guard case let .success(session) = result else { return }
+            guard let replaceTopControllerImpl else { session.invalidate(); return }
+            replaceTopControllerImpl(passcodeOptionsController(context: context, settingsSession: session))
         }).start(next: { controller in
             if let controller = controller {
                 pushControllerImpl?(controller, true)
@@ -1345,7 +1348,7 @@ public func privacyAndSecurityController(
                 return state
             }
         }))
-    }, setupAccountAutoremove: {
+    }, setupAccountAutoremove: { [updateAccountTimeoutDisposable] in
         let signal = privacySettingsPromise.get()
         |> take(1)
         |> deliverOnMainQueue
@@ -1398,7 +1401,7 @@ public func privacyAndSecurityController(
                     }, action: { _, f in
                         f(.default)
                         timeoutAction(value)
-                    }))
+                    }, accessibilityIsSelected: privacySettingsValue.accountRemovalTimeout == value))
                 }
                 timeoutItems.append(.separator)
                 timeoutItems.append(.action(ContextMenuActionItem(text: presentationData.strings.PrivacySettings_DeleteAccountNow, textColor: .destructive, icon: { _ in
@@ -1533,7 +1536,7 @@ public func privacyAndSecurityController(
                 }
             }), true)
         })
-    }, openGiftsPrivacy: {
+    }, openGiftsPrivacy: { [currentInfoDisposable] in
         let signal = privacySettingsPromise.get()
         |> take(1)
         |> deliverOnMainQueue
@@ -1621,19 +1624,18 @@ public func privacyAndSecurityController(
 
         let options = availableOpenInOptions(context: context, item: .url(url: "https://telegram.org"))
         let defaultWebBrowser: String
-        if accountWebBrowserSettings.openExternalBrowser {
+        if accountWebBrowserSettings.openExternalBrowser, localWebBrowserSettings.defaultWebBrowser == nagramInAppSafariBrowserIdentifier {
+            // MARK: NAGRAM — "Safari (In-App)".
+            defaultWebBrowser = ngI18n("Nagram.WebBrowser.InAppSafari", presentationData.strings.baseLanguageCode)
+        } else if accountWebBrowserSettings.openExternalBrowser {
             var defaultExternalBrowser = localWebBrowserSettings.defaultWebBrowser
-            if defaultExternalBrowser == "inApp" {
-                defaultWebBrowser = presentationData.strings.WebBrowser_InAppSafari
+            if defaultExternalBrowser == nil || defaultExternalBrowser == "inApp" || defaultExternalBrowser == "inAppSafari" {
+                defaultExternalBrowser = "safari"
+            }
+            if let option = options.first(where: { $0.identifier == defaultExternalBrowser }) {
+                defaultWebBrowser = option.title
             } else {
-                if defaultExternalBrowser == nil || defaultExternalBrowser == "inAppSafari" {
-                    defaultExternalBrowser = "safari"
-                }
-                if let option = options.first(where: { $0.identifier == defaultExternalBrowser }) {
-                    defaultWebBrowser = option.title
-                } else {
-                    defaultWebBrowser = "Safari"
-                }
+                defaultWebBrowser = "Safari"
             }
         } else {
             defaultWebBrowser = presentationData.strings.WebBrowser_Telegram

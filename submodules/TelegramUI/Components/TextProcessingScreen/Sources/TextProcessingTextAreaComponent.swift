@@ -19,6 +19,7 @@ import InteractiveTextComponent
 
 final class TextProcessingTextAreaComponent: Component {
     let context: AccountContext
+    let sensitiveMediaPeerId: EnginePeer.Id? // MARK: NAGRAM
     let theme: PresentationTheme
     let strings: PresentationStrings
     let titleFormat: String
@@ -35,6 +36,7 @@ final class TextProcessingTextAreaComponent: Component {
 
     init(
         context: AccountContext,
+        sensitiveMediaPeerId: EnginePeer.Id?, // MARK: NAGRAM
         theme: PresentationTheme,
         strings: PresentationStrings,
         titleFormat: String,
@@ -50,6 +52,7 @@ final class TextProcessingTextAreaComponent: Component {
         rootViewForTextSelection: @escaping () -> UIView?
     ) {
         self.context = context
+        self.sensitiveMediaPeerId = sensitiveMediaPeerId // MARK: NAGRAM
         self.theme = theme
         self.strings = strings
         self.titleFormat = titleFormat
@@ -66,7 +69,7 @@ final class TextProcessingTextAreaComponent: Component {
     }
 
     static func ==(lhs: TextProcessingTextAreaComponent, rhs: TextProcessingTextAreaComponent) -> Bool {
-        if lhs.context !== rhs.context {
+        if lhs.context !== rhs.context || lhs.sensitiveMediaPeerId != rhs.sensitiveMediaPeerId { // MARK: NAGRAM
             return false
         }
         if lhs.theme !== rhs.theme {
@@ -349,6 +352,7 @@ final class TextProcessingTextAreaComponent: Component {
                 transition: transition,
                 component: AnyComponent(TextProcessingTextComponent(
                     context: component.context,
+                    sensitiveMediaPeerId: component.sensitiveMediaPeerId, // MARK: NAGRAM
                     theme: component.theme,
                     strings: component.strings,
                     text: component.text ?? self.previousText,
@@ -494,7 +498,7 @@ final class TextProcessingTextAreaComponent: Component {
                         case .copy:
                             storeAttributedTextInPasteboard(text)
                         case .share:
-                            let shareController = component.context.sharedContext.makeShareController(context: component.context, params: ShareControllerParams(subject: .text(text.string)))
+                            let shareController = component.context.sharedContext.makeShareScreen(context: component.context, params: ShareControllerParams(subject: .text(text.string)))
                             component.present(shareController, nil)
                         case .lookup:
                             let controller = UIReferenceLibraryViewController(term: text.string)
@@ -504,7 +508,7 @@ final class TextProcessingTextAreaComponent: Component {
                                 window.rootViewController?.present(controller, animated: true)
                             }
                         case .speak:
-                            if let speechHolder = speakText(context: component.context, text: text.string) {
+                            if let speechHolder = speakText(text: text.string) {
                                 speechHolder.completion = { [weak self, weak speechHolder] in
                                     guard let self else {
                                         return

@@ -1,8 +1,3 @@
-import SGDebugUI
-import SGSettingsUI
-import UndoUI
-//
-import ContactListUI
 import Foundation
 import Display
 import TelegramCore
@@ -18,6 +13,10 @@ import OpenInExternalAppUI
 import BrowserUI
 import OverlayStatusController
 import PresentationDataUtils
+import UrlWhitelist
+import OpenUserGeneratedUrl
+import DebugCompanionScreen
+import NagramInAppSafari // MARK: NAGRAM
 
 public struct ParsedSecureIdUrl {
     public let peerId: EnginePeer.Id
@@ -29,6 +28,11 @@ public struct ParsedSecureIdUrl {
 }
 
 public func parseProxyUrl(sharedContext: SharedAccountContext, url: URL) -> ProxyServerSettings? {
+    // Checked first: a WEB link is a distinct scheme/path and must never be
+    // downgraded into an .mtp entry by the generic proxy parser.
+    if let webSettings = parseWebProxySettingsLink(url.absoluteString) {
+        return webSettings
+    }
     guard let proxy = parseProxyUrl(sharedContext: sharedContext, url: url.absoluteString) else {
         return nil
     }
@@ -142,17 +146,18 @@ func formattedConfirmationCode(_ code: Int) -> String {
     return result
 }
 
-private func canonicalExternalUrl(from url: String) -> URL? {
-    var urlWithScheme = url
-    if !url.contains("://") && !url.hasPrefix("mailto:") {
-        urlWithScheme = "http://" + url
+// MARK: NAGRAM — na:// and nagram:// are Nagram-branded aliases of tg://.
+private let nagramAppSchemeAliases: Set<String> = ["na", "nagram", "wygram", "sg"]
+
+func nagramCanonicalAppSchemeUrl(_ url: String) -> String {
+    guard let separator = url.firstIndex(of: ":"), nagramAppSchemeAliases.contains(url[..<separator].lowercased()) else {
+        return url
     }
-    if let parsed = URL(string: urlWithScheme) {
-        return parsed
-    } else if let encoded = (urlWithScheme as NSString).addingPercentEncoding(withAllowedCharacters: .urlQueryValueAllowed) {
-        return URL(string: encoded)
-    }
-    return nil
+    return "tg" + url[separator...]
+}
+
+func nagramCanonicalAppSchemeUrl(_ url: URL) -> URL {
+    return URL(string: nagramCanonicalAppSchemeUrl(url.absoluteString)) ?? url
 }
 
 private func makeResolvedUrlHandler(
@@ -303,27 +308,26 @@ private func handleInternetUrl(
                 if shouldOpenInApp {
                     let controller = BrowserScreen(context: context, subject: .webPage(url: parsedUrl.absoluteString))
                     navigationController?.pushViewController(controller)
+                } else if localSettings.defaultWebBrowser == nagramInAppSafariBrowserIdentifier, nagramPresentInAppSafari(url: parsedUrl, window: navigationController?.view.window, barTintColor: presentationData.theme.rootController.navigationBar.opaqueBackgroundColor, controlTintColor: presentationData.theme.rootController.navigationBar.accentTextColor) {
+                    // MARK: NAGRAM — "Safari (In-App)"; other schemes fall through to the external browser below.
                 } else {
-                    // MARK: Swiftgram
-                    if localSettings.defaultWebBrowser == "inApp" {
-                        sgOpenUrlWithSafariController(parsedUrl: parsedUrl, originalUrl: originalUrl, context: context, presentationData: presentationData, navigationController: navigationController)
-                    } else {
-                        let openInOptions = availableOpenInOptions(context: context, item: .url(url: originalUrl))
-                        var defaultWebBrowser = localSettings.defaultWebBrowser
-                        if defaultWebBrowser == nil || defaultWebBrowser == "inAppSafari" {
-                            defaultWebBrowser = "safari"
-                        }
-                        if let option = openInOptions.first(where: { $0.identifier == defaultWebBrowser }) {
-                            if case let .openUrl(openInUrl) = option.action() {
-                                context.sharedContext.applicationBindings.openUrl(openInUrl)
-                            } else {
-                                context.sharedContext.applicationBindings.openUrl(originalUrl)
-                            }
-                        } else {
-                            context.sharedContext.applicationBindings.openUrl(originalUrl)
-                        }
+                    // MARK: NAGRAM — hand external browsers the scheme-normalized URL; a bare
+                    // "example.com" becomes "googlechrome:example.com" / "firefox://open-url?url=example.com".
+                    let targetUrl = parsedUrl.absoluteString
+                    let openInOptions = availableOpenInOptions(context: context, item: .url(url: targetUrl))
+                    var defaultWebBrowser = localSettings.defaultWebBrowser
+                    if defaultWebBrowser == nil || defaultWebBrowser == "inApp" || defaultWebBrowser == "inAppSafari" {
+                        defaultWebBrowser = "safari"
                     }
-                    //
+                    if let option = openInOptions.first(where: { $0.identifier == defaultWebBrowser }) {
+                        if case let .openUrl(openInUrl) = option.action() {
+                            context.sharedContext.applicationBindings.openUrl(openInUrl)
+                        } else {
+                            context.sharedContext.applicationBindings.openUrl(targetUrl)
+                        }
+                    } else {
+                        context.sharedContext.applicationBindings.openUrl(targetUrl)
+                    }
                 }
             })
         }
@@ -372,7 +376,38 @@ private func makeTelegramUrl(_ path: String, queryItems: [URLQueryItem] = []) ->
     return appendQueryItems(to: "https://t.me\(path)", items: queryItems)
 }
 
+// MARK: NAGRAM — keep tg://nasettings links compatible with https://t.me/nasettings links.
+private func makeNagramSettingsPath(pathComponents: [String], queryItems: [URLQueryItem]) -> String {
+    var result = "nagram"
+    let suffix = pathComponents.filter { $0 != "/" && !$0.isEmpty }
+    if !suffix.isEmpty {
+        result += "/" + suffix.joined(separator: "/")
+    }
+    return appendQueryItems(to: result, items: queryItems)
+}
+
 func openExternalUrlImpl(context: AccountContext, urlContext: OpenURLContext, url: String, forceExternal: Bool, presentationData: PresentationData, navigationController: NavigationController?, dismissInput: @escaping () -> Void) {
+    // MARK: NAGRAM
+    let url = nagramCanonicalAppSchemeUrl(url)
+    // A login part hides the host a link opens (see `externalUrlWithLoginPart`). Every external link leaves through
+    // here, whoever opens it, so here it is confirmed, unless a prompt that showed the real host was just accepted.
+    if let loginPartUrl = externalUrlWithLoginPart(url), !consumeLoginPartConfirmation(loginPartUrl) {
+        let controller = openLinkConfirmationController(
+            context: context,
+            presentationData: presentationData,
+            updatedPresentationData: .single(presentationData),
+            displayUrl: urlRemovingLoginPart(loginPartUrl).absoluteString,
+            open: {
+                openCheckedExternalUrl(context: context, urlContext: urlContext, url: url, forceExternal: forceExternal, presentationData: presentationData, navigationController: navigationController, dismissInput: dismissInput)
+            }
+        )
+        context.sharedContext.presentGlobalController(controller, nil)
+        return
+    }
+    openCheckedExternalUrl(context: context, urlContext: urlContext, url: url, forceExternal: forceExternal, presentationData: presentationData, navigationController: navigationController, dismissInput: dismissInput)
+}
+
+private func openCheckedExternalUrl(context: AccountContext, urlContext: OpenURLContext, url: String, forceExternal: Bool, presentationData: PresentationData, navigationController: NavigationController?, dismissInput: @escaping () -> Void) {
     if forceExternal || url.lowercased().hasPrefix("tel:") || url.lowercased().hasPrefix("calshow:") {
         if url.lowercased().hasPrefix("tel:+888") {
             context.sharedContext.presentGlobalController(textAlertController(context: context, title: nil, text: presentationData.strings.Conversation_CantPhoneCallAnonymousNumberError, actions: [
@@ -389,6 +424,17 @@ func openExternalUrlImpl(context: AccountContext, urlContext: OpenURLContext, ur
         return
     }
     
+    if canonicalUrl.scheme?.lowercased() == "tg", canonicalUrl.host?.lowercased() == "companion" {
+        dismissInput()
+        let controller = DebugCompanionScreen(context: context, standalone: navigationController == nil)
+        if let navigationController {
+            navigationController.pushViewController(controller)
+        } else {
+            context.sharedContext.presentGlobalController(controller, nil)
+        }
+        return
+    }
+
     if canonicalUrl.scheme == "mailto" {
         context.sharedContext.applicationBindings.openUrl(url)
         return
@@ -439,6 +485,32 @@ func openExternalUrlImpl(context: AccountContext, urlContext: OpenURLContext, ur
         if let scheme = parsedUrl.scheme, (scheme == "tg" || scheme == context.sharedContext.applicationBindings.appSpecificScheme) {
             var convertedUrl: String?
             let host = parsedUrl.host?.lowercased() ?? ""
+            // MARK: NAGRAM — support tg://nasettings[/section]?r=Key in addition to t.me/nasettings.
+            if host == "nasettings" {
+                let params = parsedUrl.query.flatMap(QueryParameters.init)
+                var pathComponents = parsedUrl.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+                if pathComponents.isEmpty, let section = params?["section"] ?? params?["tab"], !section.isEmpty {
+                    pathComponents = [section]
+                }
+                let queryItems = (params?.items ?? []).filter { item in
+                    let name = item.name.lowercased()
+                    return name != "section" && name != "tab"
+                }
+                handleResolvedUrl(.settings(.path(makeNagramSettingsPath(pathComponents: pathComponents, queryItems: queryItems))))
+                return
+            }
+            if host == "debug", parsedUrl.path == "/crash_reports" {
+                handleResolvedUrl(.settings(.path("debug/crash_reports")))
+                return
+            }
+            if host == "sendgrams" {
+                guard parsedUrl.path.isEmpty || parsedUrl.path == "/",
+                      let components = URLComponents(url: parsedUrl, resolvingAgainstBaseURL: false) else {
+                    return
+                }
+                handleInternalUrl("https://t.me/sendgrams" + (components.percentEncodedQuery.map { "?" + $0 } ?? ""))
+                return
+            }
             if let query = parsedUrl.query, let params = QueryParameters(query) {
                 switch host {
                 case "localpeer":
@@ -481,6 +553,16 @@ func openExternalUrlImpl(context: AccountContext, urlContext: OpenURLContext, ur
                             queryItems.append(URLQueryItem(name: "text", value: shareText))
                         }
                         convertedUrl = makeTelegramUrl("/share/url", queryItems: queryItems)
+                    }
+                case "webproxy":
+                    // A WEB relay has no port (always 443) and no user/pass, so it cannot
+                    // reuse the socks/proxy conversion below without being read back as .mtp.
+                    // `host` is a legacy input alias for `server`.
+                    if let server = params["server"] ?? params["host"], !server.isEmpty, let secret = params["secret"], !secret.isEmpty {
+                        convertedUrl = makeTelegramUrl("/webproxy", queryItems: [
+                            URLQueryItem(name: "server", value: server),
+                            URLQueryItem(name: "secret", value: secret)
+                        ])
                     }
                 case "socks", "proxy":
                     let server = params["server"] ?? params["proxy"]
@@ -567,7 +649,11 @@ func openExternalUrlImpl(context: AccountContext, urlContext: OpenURLContext, ur
                     }
                 case "contact":
                     if let token = params["token"] {
-                        convertedUrl = makeTelegramUrl("/contact/\(token)")
+                        var queryItems: [URLQueryItem] = []
+                        if let noPaidMessagesToken = params["free"], !noPaidMessagesToken.isEmpty {
+                            queryItems.append(URLQueryItem(name: "free", value: noPaidMessagesToken))
+                        }
+                        convertedUrl = makeTelegramUrl("/contact/\(token)", queryItems: queryItems)
                     }
                 case "confirmphone":
                     if let phone = params["phone"], let hash = params["hash"] {
@@ -721,10 +807,13 @@ func openExternalUrlImpl(context: AccountContext, urlContext: OpenURLContext, ur
                     var referrer: String?
                     var albumId: Int64?
                     var collectionId: Int64?
+                    var noPaidMessagesToken: String?
                     
                     for queryItem in params.items {
                         if let value = queryItem.value {
                             switch queryItem.name {
+                            case "free":
+                                noPaidMessagesToken = value
                             case "phone":
                                 phone = value
                             case "domain":
@@ -800,6 +889,9 @@ func openExternalUrlImpl(context: AccountContext, urlContext: OpenURLContext, ur
                         if direct {
                             queryItems.append(URLQueryItem(name: "direct", value: nil))
                         }
+                        if let noPaidMessagesToken {
+                            queryItems.append(URLQueryItem(name: "free", value: noPaidMessagesToken))
+                        }
                         convertedUrl = makeTelegramUrl("/+\(phone)", queryItems: queryItems)
                     } else if let domain = domain {
                         var path = "/\(domain)"
@@ -862,6 +954,9 @@ func openExternalUrlImpl(context: AccountContext, urlContext: OpenURLContext, ur
                         if direct {
                             queryItems.append(URLQueryItem(name: "direct", value: nil))
                         }
+                        if let noPaidMessagesToken {
+                            queryItems.append(URLQueryItem(name: "free", value: noPaidMessagesToken))
+                        }
                         
                         convertedUrl = makeTelegramUrl(path, queryItems: queryItems)
                     }
@@ -870,71 +965,6 @@ func openExternalUrlImpl(context: AccountContext, urlContext: OpenURLContext, ur
                 switch host {
                 case "stars":
                     handleResolvedUrl(.stars)
-                case "sg":
-                    if let path = parsedUrl.pathComponents.last {
-                        switch path {
-                            case "debug":
-                                if let debugController = context.sharedContext.makeDebugSettingsController(context: context) {
-                                    navigationController?.pushViewController(debugController)
-                                    return
-                                }
-                            case "sgdebug", "sg_debug":
-                                navigationController?.pushViewController(sgDebugController(context: context))
-                                return
-                            case "settings":
-                                navigationController?.pushViewController(sgSettingsController(context: context))
-                                return
-                            case "ios_settings":
-                                context.sharedContext.applicationBindings.openSettings()
-                                return
-                            case "contacts":
-                                if let lastViewController = navigationController?.viewControllers.last as? ViewController {
-                                    lastViewController.present(ContactsController(context: context), in: .window(.root), with: ViewControllerPresentationArguments(presentationAnimation: .modalSheet))
-                                }
-                                return
-                            case "pro", "premium", "buy":
-                                if context.sharedContext.immediateSGStatus.status > 1 {
-                                    navigationController?.pushViewController(context.sharedContext.makeSGProController(context: context))
-                                } else {
-                                    if let lastViewController = navigationController?.viewControllers.last as? ViewController {
-                                        if let payWallController = context.sharedContext.makeSGPayWallController(context: context) {
-                                            lastViewController.present(payWallController, in: .window(.root), with: ViewControllerPresentationArguments(presentationAnimation: .modalSheet))
-                                        } else {
-                                            lastViewController.present(context.sharedContext.makeSGUpdateIOSController(), animated: true)
-                                        }
-                                    }
-                                }
-                            case "restart":
-                                let presentationData = context.sharedContext.currentPresentationData.with { $0 }
-                                let lang = presentationData.strings.baseLanguageCode
-                                context.sharedContext.presentGlobalController(
-                                    UndoOverlayController(
-                                        presentationData: presentationData,
-                                        content: .info(title: nil,
-                                            text: "Common.RestartRequired".i18n(lang),
-                                            timeout: nil,
-                                            customUndoText: "Common.RestartNow".i18n(lang)
-                                        ),
-                                        elevatedLayout: false,
-                                        action: { action in if action == .undo { exit(0) }; return true }
-                                    ),
-                                    nil
-                                )
-                            case "restore_purchases", "pro_restore", "validate", "restore":
-                                let presentationData = context.sharedContext.currentPresentationData.with { $0 }
-                                let lang = presentationData.strings.baseLanguageCode
-                                context.sharedContext.presentGlobalController(UndoOverlayController(
-                                        presentationData: presentationData,
-                                        content: .info(title: nil, text: "PayWall.Button.Restoring".i18n(lang), timeout: nil, customUndoText: nil),
-                                        elevatedLayout: false,
-                                        action: { _ in return false }
-                                    ),
-                                nil)
-                                context.sharedContext.SGIAP?.restorePurchases {}
-                            default:
-                                break
-                        }
-                    }
                 case "ton":
                     handleResolvedUrl(.ton)
                 case "importstickers":

@@ -1,4 +1,3 @@
-import SGSimpleSettings
 import Foundation
 import UIKit
 import AsyncDisplayKit
@@ -34,6 +33,11 @@ import RasterizedCompositionComponent
 import BadgeComponent
 import ComponentFlow
 import ComponentDisplayAdapters
+// MARK: NAGRAM
+import NagramMediaMetadata
+import NagramSensitiveMedia // MARK: NAGRAM
+import NagramStrings // MARK: NAGRAM
+import NagramSettings
 import ToastComponent
 import MultilineTextComponent
 import BundleIconComponent
@@ -47,6 +51,17 @@ public enum UniversalVideoGalleryItemContentInfo {
 }
 
 public class UniversalVideoGalleryItem: GalleryItem {
+    // MARK: NAGRAM
+    fileprivate var openedMedia: EngineMedia? {
+        let file = (self.content as? NativeVideoContent)?.fileReference.media ?? (self.content as? HLSVideoContent)?.fileReference.media
+        if let file, case let .message(message, subject) = self.contentInfo,
+           let image = selectedMediaForMessage(message: message, mediaSubject: subject) as? TelegramMediaImage,
+           image.video?.fileId == file.fileId {
+            return .image(image)
+        }
+        return file.map(EngineMedia.file)
+    }
+
     public var id: AnyHashable {
         return self.content.id
     }
@@ -56,6 +71,10 @@ public class UniversalVideoGalleryItem: GalleryItem {
     let content: UniversalVideoContent
     let originData: GalleryItemOriginData?
     let indexData: GalleryItemIndexData?
+    fileprivate let sensitiveMediaPeerId: EnginePeer.Id? // MARK: NAGRAM
+    fileprivate let sensitiveMediaMessageId: EngineMessage.Id? // MARK: NAGRAM
+    fileprivate let sensitiveMediaSurface: NagramSensitiveMediaSurface // MARK: NAGRAM
+    fileprivate let allowsSensitiveMediaDiskCache: Bool // MARK: NAGRAM
     let contentInfo: UniversalVideoGalleryItemContentInfo?
     let caption: NSAttributedString
     let description: NSAttributedString?
@@ -75,13 +94,24 @@ public class UniversalVideoGalleryItem: GalleryItem {
     let storeMediaPlaybackState: (MessageId, Double?, Double) -> Void
     let present: (ViewController, Any?) -> Void
 
-    public init(context: AccountContext, presentationData: PresentationData, content: UniversalVideoContent, originData: GalleryItemOriginData?, indexData: GalleryItemIndexData?, contentInfo: UniversalVideoGalleryItemContentInfo?, caption: NSAttributedString, description: NSAttributedString? = nil, credit: NSAttributedString? = nil, displayInfoOnTop: Bool = false, hideControls: Bool = false, fromPlayingVideo: Bool = false, isSecret: Bool = false, landscape: Bool = false, timecode: Double? = nil, peerIsCopyProtected: Bool = false, playbackRate: @escaping () -> Double?, configuration: GalleryConfiguration? = nil, playbackCompleted: @escaping () -> Void = {}, performAction: @escaping (GalleryControllerInteractionTapAction) -> Void, openActionOptions: @escaping (GalleryControllerInteractionTapAction, Message) -> Void, storeMediaPlaybackState: @escaping (MessageId, Double?, Double) -> Void, present: @escaping (ViewController, Any?) -> Void) {
+    public init(context: AccountContext, presentationData: PresentationData, content: UniversalVideoContent, originData: GalleryItemOriginData?, indexData: GalleryItemIndexData?, contentInfo: UniversalVideoGalleryItemContentInfo?, sensitiveMediaPeerId: EnginePeer.Id? = nil, sensitiveMediaMessageId: EngineMessage.Id? = nil, sensitiveMediaSurface: NagramSensitiveMediaSurface = .chat, allowsSensitiveMediaDiskCache: Bool = true, caption: NSAttributedString, description: NSAttributedString? = nil, credit: NSAttributedString? = nil, displayInfoOnTop: Bool = false, hideControls: Bool = false, fromPlayingVideo: Bool = false, isSecret: Bool = false, landscape: Bool = false, timecode: Double? = nil, peerIsCopyProtected: Bool = false, playbackRate: @escaping () -> Double?, configuration: GalleryConfiguration? = nil, playbackCompleted: @escaping () -> Void = {}, performAction: @escaping (GalleryControllerInteractionTapAction) -> Void, openActionOptions: @escaping (GalleryControllerInteractionTapAction, Message) -> Void, storeMediaPlaybackState: @escaping (MessageId, Double?, Double) -> Void, present: @escaping (ViewController, Any?) -> Void) {
         self.context = context
         self.presentationData = presentationData
         self.content = content
         self.originData = originData
         self.indexData = indexData
         self.contentInfo = contentInfo
+        // MARK: NAGRAM — Keep reveal decisions scoped to their originating message.
+        if case let .message(message, _) = contentInfo {
+            self.sensitiveMediaMessageId = message.id
+            self.sensitiveMediaPeerId = sensitiveMediaPeerId ?? message.id.peerId
+            self.allowsSensitiveMediaDiskCache = allowsSensitiveMediaDiskCache && !isSecret && EngineMessage(message).allowsSensitiveMediaDiskCache
+        } else {
+            self.sensitiveMediaMessageId = sensitiveMediaMessageId
+            self.sensitiveMediaPeerId = sensitiveMediaPeerId
+            self.allowsSensitiveMediaDiskCache = allowsSensitiveMediaDiskCache && !isSecret
+        }
+        self.sensitiveMediaSurface = sensitiveMediaSurface
         self.caption = caption
         self.description = description
         self.credit = credit
@@ -120,6 +150,7 @@ public class UniversalVideoGalleryItem: GalleryItem {
             return nil
         }
         if case let .message(message, mediaSubject) = contentInfo {
+            let allowsPersistentCache = !self.isSecret && EngineMessage(message).allowsSensitiveMediaDiskCache // MARK: NAGRAM
             if let paidContent = message.paidContent {
                 var mediaReference: AnyMediaReference?
                 var mediaIndex: Int = 0
@@ -130,7 +161,7 @@ public class UniversalVideoGalleryItem: GalleryItem {
                     mediaReference = .message(message: MessageReference(message), media: m)
                 }
                 if let mediaReference = mediaReference {
-                    if let item = ChatMediaGalleryThumbnailItem(account: self.context.account, userLocation: .peer(message.id.peerId), mediaReference: mediaReference) {
+                    if let item = ChatMediaGalleryThumbnailItem(context: self.context, userLocation: .peer(message.id.peerId), mediaReference: mediaReference, sensitiveMediaSurface: self.sensitiveMediaSurface, allowsSensitiveMediaDiskCache: allowsPersistentCache) { // MARK: NAGRAM
                         return (0, item)
                     }
                 }
@@ -140,7 +171,7 @@ public class UniversalVideoGalleryItem: GalleryItem {
                     mediaReference = .message(message: MessageReference(message), media: optionMedia)
                 }
                 if let mediaReference {
-                    if let item = ChatMediaGalleryThumbnailItem(account: self.context.account, userLocation: .peer(message.id.peerId), mediaReference: mediaReference) {
+                    if let item = ChatMediaGalleryThumbnailItem(context: self.context, userLocation: .peer(message.id.peerId), mediaReference: mediaReference, sensitiveMediaSurface: self.sensitiveMediaSurface, allowsSensitiveMediaDiskCache: allowsPersistentCache) { // MARK: NAGRAM
                         return (0, item)
                     }
                 }
@@ -154,13 +185,13 @@ public class UniversalVideoGalleryItem: GalleryItem {
                     }
                 }
                 if let mediaReference = mediaReference {
-                    if let item = ChatMediaGalleryThumbnailItem(account: self.context.account, userLocation: .peer(message.id.peerId), mediaReference: mediaReference) {
+                    if let item = ChatMediaGalleryThumbnailItem(context: self.context, userLocation: .peer(message.id.peerId), mediaReference: mediaReference, sensitiveMediaSurface: self.sensitiveMediaSurface, allowsSensitiveMediaDiskCache: allowsPersistentCache) { // MARK: NAGRAM
                         return (Int64(id), item)
                     }
                 }
             }
         } else if case let .webPage(webPage, media, _) = contentInfo, let file = media as? TelegramMediaFile  {
-            if let item = ChatMediaGalleryThumbnailItem(account: self.context.account, userLocation: .other, mediaReference: .webPage(webPage: WebpageReference(webPage), media: file)) {
+            if let item = ChatMediaGalleryThumbnailItem(context: self.context, userLocation: .other, sensitiveMediaPeerId: self.sensitiveMediaPeerId, mediaReference: .webPage(webPage: WebpageReference(webPage), media: file), sensitiveMediaSurface: self.sensitiveMediaSurface, allowsSensitiveMediaDiskCache: self.allowsSensitiveMediaDiskCache) { // MARK: NAGRAM
                 return (0, item)
             }
         }
@@ -336,7 +367,8 @@ private final class UniversalVideoGalleryItemOverlayNode: GalleryOverlayContentN
             if livePhotoButton.superview == nil {
                 self.view.addSubview(livePhotoButton)
             }
-            transition.updateFrame(view: livePhotoButton, frame: CGRect(origin: CGPoint(x: 16.0, y: insets.top + 10.0), size: livePhotoButtonSize))
+            // Clear of a side strip on the left (iPhone Duo, folded landscape-right) and the back button in it.
+            transition.updateFrame(view: livePhotoButton, frame: CGRect(origin: CGPoint(x: (insets.left != insets.right ? insets.left : 0.0) + 16.0, y: insets.top + 10.0), size: livePhotoButtonSize))
         }
 
         let currentTime = Int32(CFAbsoluteTimeGetCurrent())
@@ -362,6 +394,8 @@ private final class UniversalVideoGalleryItemOverlayNode: GalleryOverlayContentN
             if case .regular = metrics.widthClass {
                 maxWidth = 414.0
             }
+            // In the band beside a side strip (iPhone Duo), like the footer below it.
+            maxWidth = min(maxWidth, size.width - insets.left - insets.right - sideInset * 2.0)
             
             let presentationData = context.sharedContext.currentPresentationData.with { $0 }
             let adSize = self.adView.update(
@@ -413,7 +447,7 @@ private final class UniversalVideoGalleryItemOverlayNode: GalleryOverlayContentN
                     adView.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.25)
                     adView.layer.animatePosition(from: CGPoint(x: 0.0, y: 64.0), to: .zero, duration: 0.4, timingFunction: kCAMediaTimingFunctionSpring, additive: true)
                 }
-                transition.updateFrame(view: adView, frame: CGRect(origin: CGPoint(x: floor((size.width - adSize.width) / 2.0), y: size.height - adSize.height - insets.bottom), size: adSize))
+                transition.updateFrame(view: adView, frame: CGRect(origin: CGPoint(x: insets.left + floor((size.width - insets.left - insets.right - adSize.width) / 2.0), y: size.height - adSize.height - insets.bottom), size: adSize))
             }
         } else if let adView = self.adView.view, !self.isAnimatingOut {
             self.isAnimatingOut = true
@@ -745,6 +779,8 @@ private final class NativePictureInPictureContentImpl: NSObject, AVPictureInPict
     private let expand: (@escaping () -> Void) -> Void
     private var pictureInPictureTimer: SwiftSignalKit.Timer?
     private var didExpand: Bool = false
+    private var isCentral = false
+    private var pictureInPicturePossibleObservation: NSKeyValueObservation?
 
     private var hiddenMediaManagerIndex: Int?
 
@@ -765,7 +801,10 @@ private final class NativePictureInPictureContentImpl: NSObject, AVPictureInPict
 
         super.init()
 
-        if let videoLayer = videoNode.getVideoLayer() {
+        // MARK: NAGRAM — Where PiP is unsupported (the iOS 27 simulator) the initializer hands back nil through a
+        // non-optional type and Swift aborts on the first use ("Found a null pointer in a value of type
+        // 'AVPictureInPictureController'"), so opening any gallery video crashed there.
+        if let videoLayer = videoNode.getVideoLayer(), AVPictureInPictureController.isPictureInPictureSupported() {
             let contentDelegate = PlaybackDelegate(node: self.node)
             self.contentDelegate = contentDelegate
             
@@ -777,6 +816,13 @@ private final class NativePictureInPictureContentImpl: NSObject, AVPictureInPict
             pictureInPictureController.requiresLinearPlayback = !canSkip
             pictureInPictureController.delegate = self
             self.pictureInPictureController = pictureInPictureController
+            // MARK: NAGRAM — Reapply automatic PiP after AVKit marks the controller as ready.
+            self.pictureInPicturePossibleObservation = pictureInPictureController.observe(\.isPictureInPicturePossible, options: [.new]) { [weak self] pictureInPictureController, _ in
+                guard let self, pictureInPictureController.isPictureInPicturePossible else {
+                    return
+                }
+                pictureInPictureController.canStartPictureInPictureAutomaticallyFromInline = self.isCentral
+            }
         }
 
         if let (messageId, _) = hiddenMedia {
@@ -809,6 +855,13 @@ private final class NativePictureInPictureContentImpl: NSObject, AVPictureInPict
     }
 
     deinit {
+        // MARK: NAGRAM — Detach AVKit observers while the playback delegate and layer are alive.
+        self.pictureInPicturePossibleObservation?.invalidate()
+        self.pictureInPictureController?.canStartPictureInPictureAutomaticallyFromInline = false
+        self.pictureInPictureController?.delegate = nil
+        self.pictureInPictureController?.contentSource = nil
+        self.contentDelegate?.pictureInPictureController = nil
+        self.pictureInPictureController = nil
         self.messageRemovedDisposable?.dispose()
         self.isNativePictureInPictureActiveDisposable?.dispose()
         self.pictureInPictureTimer?.invalidate()
@@ -820,6 +873,7 @@ private final class NativePictureInPictureContentImpl: NSObject, AVPictureInPict
     }
     
     func updateIsCentral(isCentral: Bool) {
+        self.isCentral = isCentral
         guard let pictureInPictureController = self.pictureInPictureController else {
             return
         }
@@ -1081,7 +1135,7 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
         self.footerContentNode.seekBackward = { [weak self] delta in
             if let strongSelf = self, let videoNode = strongSelf.videoNode {
                 let _ = (videoNode.status |> take(1)).start(next: { [weak videoNode] status in
-                    if let strongVideoNode = videoNode, let timestamp = status?.timestamp {
+                    if let strongVideoNode = videoNode, strongSelf.videoNode === strongVideoNode, let timestamp = status?.timestamp { // MARK: NAGRAM
                         strongVideoNode.seek(max(0.0, timestamp - delta))
                     }
                 })
@@ -1090,7 +1144,7 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
         self.footerContentNode.seekForward = { [weak self] delta in
             if let strongSelf = self, let videoNode = strongSelf.videoNode {
                 let _ = (videoNode.status |> take(1)).start(next: { [weak videoNode] status in
-                    if let strongVideoNode = videoNode, let timestamp = status?.timestamp, let duration = status?.duration {
+                    if let strongVideoNode = videoNode, strongSelf.videoNode === strongVideoNode, let timestamp = status?.timestamp, let duration = status?.duration { // MARK: NAGRAM
                         let nextTimestamp = timestamp + delta
                         if nextTimestamp > duration {
                             strongVideoNode.seek(0.0)
@@ -1226,10 +1280,12 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
         }
         
         if case let .playback(_, seekable) = self.footerContentNode.content, seekable {
+            // MARK: NAGRAM — 快进步长可在设置中选择。
+            let seekInterval = Double(NagramSettings.shared.videoSeekIntervalValue)
             if location.x >= self.bounds.width * 0.3 {
-                self.footerContentNode.seekForward?(15.0)
+                self.footerContentNode.seekForward?(seekInterval)
             } else {
-                self.footerContentNode.seekBackward?(15.0)
+                self.footerContentNode.seekBackward?(seekInterval)
             }
             return true
         }
@@ -1278,6 +1334,11 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
         if !self.controlsVisibility() || hideControls {
             playbackControlsIsVisible = false
         }
+        // MARK: NAGRAM — 控制放在进度条下方时，不在画面中央显示大圆按钮。
+        if NagramSettings.shared.videoControlsInFooter {
+            playbackControlsIsVisible = false
+        }
+        let nagramSeekInterval = NagramSettings.shared.videoSeekIntervalValue
         
         let playbackControlsSize = self.playbackControls.update(
             transition: ComponentTransition(transition),
@@ -1300,18 +1361,22 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
                     guard let self else {
                         return
                     }
+                    // MARK: NAGRAM
                     if isForward {
-                        self.footerContentNode.seekForward?(15.0)
+                        self.footerContentNode.seekForward?(Double(nagramSeekInterval))
                     } else {
-                        self.footerContentNode.seekBackward?(15.0)
+                        self.footerContentNode.seekBackward?(Double(nagramSeekInterval))
                     }
-                }
+                },
+                accessibilityStrings: self.presentationData.strings,
+                seekSeconds: Int(nagramSeekInterval) // MARK: NAGRAM
             )),
             environment: {},
             containerSize: CGSize(width: 1000.0, height: 1000.0)
         )
         let playbackControlsFrame = CGRect(origin: CGPoint(x: floor((layout.size.width - playbackControlsSize.width) / 2.0), y: floor((layout.size.height - playbackControlsSize.height) / 2.0)), size: playbackControlsSize)
         if let playbackControlsView = self.playbackControls.view {
+            playbackControlsView.isHidden = self.isSensitiveMediaCovered // MARK: NAGRAM
             if playbackControlsView.superview == nil {
                 self.view.addSubview(playbackControlsView)
             }
@@ -1346,9 +1411,10 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
                     displayTooltip: self.presentationData.strings.Gallery_ToastVideoSpeedSwipe
                 )),
                 environment: {},
-                containerSize: CGSize(width: layout.size.width - layout.safeInsets.left * 2.0, height: 100.0)
+                containerSize: CGSize(width: layout.size.width - layout.safeInsets.left - layout.safeInsets.right, height: 100.0)
             )
-            let activeEdgeRateIndicatorFrame = CGRect(origin: CGPoint(x: floor((layout.size.width - activeEdgeRateIndicatorSize.width) * 0.5), y: max(navigationBarHeight, layout.statusBarHeight ?? 0.0) + 8.0), size: activeEdgeRateIndicatorSize)
+            // Centered in the band between the side insets (the screen's center unless one is iPhone Duo's strip).
+            let activeEdgeRateIndicatorFrame = CGRect(origin: CGPoint(x: layout.safeInsets.left + floor((layout.size.width - layout.safeInsets.left - layout.safeInsets.right - activeEdgeRateIndicatorSize.width) * 0.5), y: max(navigationBarHeight, layout.statusBarHeight ?? 0.0) + 8.0), size: activeEdgeRateIndicatorSize)
             if let activeEdgeRateIndicatorView = activeEdgeRateIndicator.view {
                 if activeEdgeRateIndicatorView.superview == nil {
                     self.view.addSubview(activeEdgeRateIndicatorView)
@@ -1374,14 +1440,83 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
         }
     }
 
+    // MARK: NAGRAM — A covered item has a placeholder and no player to activate or scrub.
     func setupItem(_ item: UniversalVideoGalleryItem) {
-        if self.item?.content.id != item.content.id {            
+        self.sensitiveMedia.coverageChanged = nil
+        self.sensitiveMedia.updateOpenedVideo(context: item.context, peerId: item.sensitiveMediaPeerId, surface: item.sensitiveMediaSurface, messageId: item.sensitiveMediaMessageId, media: item.openedMedia, allowsPersistentCache: item.allowsSensitiveMediaDiskCache) { [weak self] cover in
+            self?.displaySensitiveMediaCover(cover)
+        }
+        self.sensitiveMedia.coverageChanged = { [weak self, weak item] in
+            if let self, let item {
+                self.applyVideoItem(item)
+            }
+        }
+        self.applyVideoItem(item)
+    }
+
+    private func showVideoPlaceholder(for item: UniversalVideoGalleryItem) {
+        if let videoNode = self.videoNode {
+            self.videoNode = nil
+            self.statusDisposable.set(nil)
+            self.mediaPlaybackStateDisposable.set(nil)
+            self.moreButtonStateDisposable.set(nil)
+            videoNode.ownsContentNodeUpdated = nil
+            videoNode.playbackCompleted = nil
+            if #available(iOS 15.0, *) {
+                (self.nativePictureInPictureContent as? NativePictureInPictureContentImpl)?.stop()
+            }
+            self.nativePictureInPictureContent = nil
+            if videoNode.ownsContentNode { videoNode.pause() }
+            videoNode.canAttachContent = false
+            self.imageNode = nil
+            self.videoFramePreview?.cancelPendingFrames()
+            self.videoFramePreview = nil
+            self.scrubbingFrames = false
+            self.scrubbingFrame.set(.single(nil))
+            self.scrubberView = nil
+            self.footerContentNode.scrubberView = nil
+            self.footerContentNode.content = .info
+            self.playerStatusValue = nil
+            self.fetchControls = nil
+            self.playOnContentOwnership = false
+            self.skipInitialPause = false
+            self.initiallyActivated = false
+            self.isLivePhoto = false
+            self.hasPictureInPicture = false
+            self.isPlaying = false
+            self.isPlayingPromise.set(false)
+        }
+        self.pictureInPictureNode?.removeFromSupernode()
+        self.pictureInPictureNode = nil
+        self.statusButtonNode.isHidden = true
+        self.settingsButtonState = nil
+        self._rightBarButtonItems.set(.single([]))
+        let size = item.content.dimensions
+        // Missing dimensions still need a visible, tappable cover across the viewport.
+        self.zoomableContent = size.width > 0.0 && size.height > 0.0 ? (size, ASDisplayNode()) : nil
+        self._ready.set(.single(()))
+    }
+
+    private func applyVideoItem(_ item: UniversalVideoGalleryItem) {
+        let isCovered = self.sensitiveMedia.isCovered
+        self.playbackControls.view?.isHidden = isCovered
+        let resumesCoveredItem = !isCovered && self.videoNode == nil && self.item?.content.id == item.content.id
+        if isCovered {
+            if self.videoNode != nil || self.zoomableContent == nil || self.item?.content.id != item.content.id {
+                self.showVideoPlaceholder(for: item)
+            }
+        } else if self.videoNode == nil || self.item?.content.id != item.content.id {
             var chapters = parseMediaPlayerChapters(item.caption)
             if chapters.isEmpty, let description = item.description {
                 chapters = parseMediaPlayerChapters(description)
             }
             let scrubberView = ChatVideoGalleryItemScrubberView(chapters: chapters)
             self.scrubberView = scrubberView
+            let accessibilityStrings = self.presentationData.strings
+            scrubberView.accessibilityTitle = accessibilityStrings.VoiceOver_Gallery_PlaybackPosition
+            scrubberView.accessibilityValueFormat = { position, duration in
+                return accessibilityStrings.Items_NOfM(position, duration).string
+            }
             scrubberView.seek = { [weak self] timecode in
                 self?.videoNode?.seek(timecode)
             }
@@ -1536,7 +1671,24 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
             videoNode.ownsContentNodeUpdated = { [weak self] value in
                 if let strongSelf = self {
                     strongSelf.updateDisplayPlaceholder(!value)
+
+                    // MARK: NAGRAM — A transferred video layer must not keep its previous PiP controller.
+                    if !value {
+                        strongSelf.nativePictureInPictureContent = nil
+                    }
                     
+                    // MARK: NAGRAM — Wait for MediaPlayerNode to attach its asynchronously-created video layer.
+                    if value && strongSelf.nativePictureInPictureContent == nil {
+                        DispatchQueue.main.async { [weak strongSelf] in
+                            DispatchQueue.main.async { [weak strongSelf] in
+                                guard let strongSelf, strongSelf.isCentral == true, strongSelf.nativePictureInPictureContent == nil else {
+                                    return
+                                }
+                                strongSelf.setupNativePictureInPicture()
+                            }
+                        }
+                    }
+
                     if strongSelf.playOnContentOwnership {
                         strongSelf.playOnContentOwnership = false
                         strongSelf.initiallyActivated = true
@@ -1995,6 +2147,7 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
         
             videoNode.playbackCompleted = { [weak self, weak videoNode] in
                 Queue.mainQueue().async {
+                    guard let currentVideo = videoNode, self?.videoNode === currentVideo else { return } // MARK: NAGRAM
                     item.playbackCompleted()
                                         
                     if let strongSelf = self, !isAnimated {
@@ -2036,6 +2189,8 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
         }
         
         self.item = item
+        // MARK: NAGRAM — The gallery plays the video the user opened; only previews request analysis.
+        self.setOpenedVideo(context: item.context, media: item.openedMedia)
 
         if let _ = item.content as? NativeVideoContent {
             self.playbackRate = item.playbackRate()
@@ -2103,6 +2258,11 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
         }
         
         self.updateLivePhotoButton()
+        // MARK: NAGRAM — The centrality/visibility callbacks may have run while masked.
+        if resumesCoveredItem, !self.isAnimatingOut, self._isVisible != false {
+            self.videoNode?.canAttachContent = self._isVisible == true || self.isCentral == true
+            self.activateAsInitial()
+        }
     }
     
     override func controlsVisibilityUpdated(isVisible: Bool, animated: Bool) {
@@ -2282,6 +2442,10 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
             }
             
             if #available(iOS 15.0, *) {
+                // MARK: NAGRAM — Create the controller before the app enters the background.
+                if isCentral && self.nativePictureInPictureContent == nil {
+                    self.setupNativePictureInPicture()
+                }
                 if let nativePictureInPictureContent = self.nativePictureInPictureContent as? NativePictureInPictureContentImpl {
                     nativePictureInPictureContent.updateIsCentral(isCentral: isCentral)
                 }
@@ -2392,7 +2556,7 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
                 }
                 
                 Queue.mainQueue().after(1.0, {
-                    if let item = self.item, item.isSecret, !self.isPlaying {
+                    if let item = self.item, item.isSecret, !self.isPlaying, self.videoNode === videoNode { // MARK: NAGRAM
                         videoNode.playOnceWithSound(playAndRecord: false, seek: .start, actionAtEnd: self.actionAtEnd)
                     }
                 })
@@ -2441,6 +2605,11 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
     
     override func animateIn(from node: (ASDisplayNode, CGRect, () -> (UIView?, UIView?)), addToTransitionSurface: (UIView) -> Void, completion: @escaping () -> Void) {
         guard let videoNode = self.videoNode, let validLayout = self.validLayout else {
+            // MARK: NAGRAM — Finish the source PiP handoff even when the item stays covered.
+            if self.isSensitiveMediaCovered, let overlay = node.0 as? OverlayMediaItemNode, self.context.sharedContext.mediaManager.hasOverlayVideoNode(overlay) {
+                self.context.sharedContext.mediaManager.setOverlayVideoNode(nil)
+            }
+            completion()
             return
         }
         
@@ -2593,6 +2762,7 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
             
             if self.item?.fromPlayingVideo ?? false {
                 Queue.mainQueue().after(0.001) {
+                    guard self.videoNode === videoNode else { return } // MARK: NAGRAM
                     videoNode.canAttachContent = true
                     self.updateDisplayPlaceholder()
                 }
@@ -2941,12 +3111,10 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
     }
     
     override func maybePerformActionForSwipeDismiss() -> Bool {
-        if #available(iOS 15.0, *) {
-            if SGSimpleSettings.shared.videoPIPSwipeDirection != SGSimpleSettings.VideoPIPSwipeDirection.up.rawValue {
-                return false
-            }
+        // MARK: NAGRAM — 关闭「上滑打开画中画」时不触发
+        if NagramSettings.shared.videoPIPSwipeDirection != "up" {
+            return false
         }
-        
         if let data = self.context.currentAppConfiguration.with({ $0 }).data {
             if let _ = data["ios_killswitch_disable_swipe_pip"] {
                 return false
@@ -3025,10 +3193,12 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
             let context = self.context
             let baseNavigationController = self.baseNavigationController()
             let mediaManager = self.context.sharedContext.mediaManager
+            let openedVideo = NagramOpenedVideo() // MARK: NAGRAM — The overlay outlives the gallery.
             var expandImpl: (() -> Void)?
             let overlayNode = OverlayUniversalVideoNode(context: self.context, audioSession: context.sharedContext.mediaManager.audioSession, manager: context.sharedContext.mediaManager.universalVideoManager, content: item.content, expand: {
                 expandImpl?()
             }, close: { [weak mediaManager] in
+                openedVideo.update(context: context, media: nil) // MARK: NAGRAM
                 mediaManager?.setOverlayVideoNode(nil)
             })
 
@@ -3050,7 +3220,7 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
                         
                         baseNavigationController?.view.endEditing(true)
                         
-                        (baseNavigationController?.topViewController as? ViewController)?.present(gallery, in: .window(.root), with: GalleryControllerPresentationArguments(transitionArguments: { [weak overlayNode] id, media in
+                        (baseNavigationController?.topViewController as? ViewController)?.present(gallery, in: .window(.root), with: GalleryControllerPresentationArguments(transitionArguments: { [weak overlayNode, context] id, media in
                             if let overlayNode = overlayNode, let overlaySupernode = overlayNode.supernode {
                                 return GalleryTransitionArguments(transitionNode: (overlayNode, overlayNode.bounds, { [weak overlayNode] in
                                     return (overlayNode?.view.snapshotContentTree(), nil)
@@ -3072,7 +3242,7 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
                         }))
                     case let .webPage(_, _, expandFromPip):
                         if let expandFromPip = expandFromPip, let baseNavigationController = baseNavigationController {
-                            expandFromPip({ [weak overlayNode] in
+                            expandFromPip({ [weak overlayNode, context] in
                                 if let overlayNode = overlayNode, let overlaySupernode = overlayNode.supernode {
                                     return GalleryTransitionArguments(transitionNode: (overlayNode, overlayNode.bounds, { [weak overlayNode] in
                                         return (overlayNode?.view.snapshotContentTree(), nil)
@@ -3094,6 +3264,7 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
                 }
             }
             if customUnembedWhenPortrait(overlayNode) {
+                openedVideo.update(context: context, media: item.openedMedia) // MARK: NAGRAM
                 self.beginCustomDismiss(.default)
                 self.statusNode.isHidden = true
                 self.animateOut(toOverlay: overlayNode, completion: { [weak self] in
@@ -3104,7 +3275,8 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
     }
     
     private func setupNativePictureInPicture() {
-        guard let item = self.item, let videoNode = self.videoNode else {
+        // MARK: NAGRAM — Only the current video owner may attach a PiP content source.
+        guard self.nativePictureInPictureContent == nil, let item = self.item, let videoNode = self.videoNode, videoNode.ownsContentNode else {
             return
         }
         
@@ -3221,6 +3393,8 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
                 completion()
             })
             
+            // MARK: NAGRAM — Synchronize centrality when PiP is created after the centrality callback.
+            content.updateIsCentral(isCentral: self.isCentral == true)
             self.nativePictureInPictureContent = content
         }
     }
@@ -3536,9 +3710,7 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
     }
 
 
-    private typealias SGContextMenuItems = (items: [ContextMenuItem], topItems: [ContextMenuItem])
-
-    private func contextMenuMainItems(isSettings: Bool, dismiss: @escaping () -> Void) -> Signal<SGContextMenuItems, NoError> {
+    private func contextMenuMainItems(isSettings: Bool, dismiss: @escaping () -> Void) -> Signal<(items: [ContextMenuItem], topItems: [ContextMenuItem]), NoError> {
         guard let videoNode = self.videoNode, let item = self.item else {
             return .single(([], []))
         }
@@ -3550,12 +3722,15 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
             peer = .single(nil)
         }
 
-        func mapMenu(values: (MediaPlayerStatus?, EnginePeer?, (current: Int, preferred: UniversalVideoContentVideoQuality, available: [Int])?)) -> SGContextMenuItems {
-            let (status, peer, videoQualityState) = values
-            guard let status = status else {
-                return (items: [], topItems: [])
+        return combineLatest(queue: Queue.mainQueue(),
+            videoNode.status |> take(1),
+            peer,
+            videoNode.videoQualityStateSignal()
+        )
+        |> map { [weak self] status, peer, videoQualityState -> (items: [ContextMenuItem], topItems: [ContextMenuItem]) in
+            guard let status = status, let strongSelf = self else {
+                return ([], [])
             }
-            let strongSelf = self
 
             var topItems: [ContextMenuItem] = []
             var items: [ContextMenuItem] = []
@@ -3586,7 +3761,7 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
                             } else {
                                 return UIImage()
                             }
-                        }), action: { [weak self] _, f in
+                        }), action: { _, f in
                             f(.default)
                             
                             guard let strongSelf = self, let videoNode = strongSelf.videoNode else {
@@ -3690,8 +3865,9 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
                     }
                 }
             } else {
-                if let (message, maybeFile, _) = strongSelf.contentInfo(), let file = maybeFile, !message.isCopyProtected() && !item.peerIsCopyProtected && message.paidContent == nil {
-                    items.append(.action(ContextMenuActionItem(text: strongSelf.presentationData.strings.Gallery_MenuSaveToGallery, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Download"), color: theme.actionSheet.primaryTextColor) }, action: { [weak self] c, _ in
+                // MARK: NAGRAM — Allow protected video saves when forceCopyEnabled is enabled.
+                if let (message, maybeFile, _) = strongSelf.contentInfo(), let file = maybeFile, (NagramSettings.shared.forceCopyEnabled || (!message.isCopyProtected() && !item.peerIsCopyProtected)) && message.paidContent == nil {
+                    items.append(.action(ContextMenuActionItem(text: strongSelf.presentationData.strings.Gallery_MenuSaveToGallery, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Download"), color: theme.actionSheet.primaryTextColor) }, action: { c, _ in
                         guard let self else {
                             c?.dismiss(result: .default, completion: nil)
                             return
@@ -3733,7 +3909,7 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
                                     c?.popItems()
                                 })))
                                 
-                                let addItem: (Int?, FileMediaReference) -> Void = { quality, qualityFile in
+                                let addItem: (Int?, FileMediaReference) -> Void = { [self] quality, qualityFile in
                                     guard let qualityFileSize = qualityFile.media.size else {
                                         return
                                     }
@@ -3863,8 +4039,8 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
                         f(.default)
                     })))
                 }
-                
-                if let (message, _, _) = strongSelf.contentInfo(), let image = message.effectiveMedia.first(where: { $0 is TelegramMediaImage }) as? TelegramMediaImage, !message.isCopyProtected() && !item.peerIsCopyProtected && message.paidContent == nil {
+                // MARK: NAGRAM — Allow protected image saves when forceCopyEnabled is enabled.
+                if let (message, _, _) = strongSelf.contentInfo(), let image = message.effectiveMedia.first(where: { $0 is TelegramMediaImage }) as? TelegramMediaImage, (NagramSettings.shared.forceCopyEnabled || (!message.isCopyProtected() && !item.peerIsCopyProtected)) && message.paidContent == nil {
                     let context = strongSelf.context
                     var videoReference: AnyMediaReference?
                     if let video = image.video {
@@ -3886,8 +4062,6 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
                     })))
                 }
                                 
-                // MARK: Swiftgram
-                
                 if let (message, _, _) = strongSelf.contentInfo() {
                     for media in message.media {
                         if let webpage = media as? TelegramMediaWebpage, case let .Loaded(content) = webpage.content {
@@ -3895,7 +4069,7 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
                             
                             let item = OpenInItem.url(url: url)
                             let openText = strongSelf.presentationData.strings.Conversation_FileOpenIn
-                            items.append(.action(ContextMenuActionItem(text: openText, textColor: .primary, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Share"), color: theme.contextMenu.primaryColor) }, action: { [weak self] _, f in
+                            items.append(.action(ContextMenuActionItem(text: openText, textColor: .primary, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Share"), color: theme.contextMenu.primaryColor) }, action: { _, f in
                                 f(.default)
                                 
                                 if let strongSelf = self, let controller = strongSelf.galleryController() {
@@ -3936,59 +4110,33 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
                     })))
                 }
                 
-                if strongSelf.canDelete() {
-                    items.append(.action(ContextMenuActionItem(text: strongSelf.presentationData.strings.Common_Delete, textColor: .destructive, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Delete"), color: theme.contextMenu.destructiveColor) }, action: { [weak self] _, f in
+                // MARK: NAGRAM — 媒体信息菜单项
+                if NagramSettings.shared.mediaMetadataEnabled, let nativeContent = item.content as? NativeVideoContent {
+                    let mediaReference = nativeContent.fileReference.abstract
+                    let context = strongSelf.context
+                    items.append(.action(ContextMenuActionItem(text: ngI18n("Nagram.MediaMetadata.ViewInfo", strongSelf.presentationData.strings.baseLanguageCode), icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Info"), color: theme.actionSheet.primaryTextColor) }, action: { [weak self] _, f in
                         f(.default)
-                        
+                        guard let self, let controller = self.galleryController() else {
+                            return
+                        }
+                        NagramMediaMetadata.present(context: context, mediaReference: mediaReference, presentationData: self.presentationData, present: { alert in
+                            controller.present(alert, in: .window(.root))
+                        })
+                    })))
+                }
+
+                if strongSelf.canDelete() {
+                    items.append(.action(ContextMenuActionItem(text: strongSelf.presentationData.strings.Common_Delete, textColor: .destructive, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Delete"), color: theme.contextMenu.destructiveColor) }, action: { _, f in
+                        f(.default)
+
                         if let strongSelf = self {
                             strongSelf.footerContentNode.deleteButtonPressed()
                         }
                     })))
                 }
-
-                // MARK: Swiftgram
-                if #available(iOS 11.0, *) {
-                    items.append(.action(ContextMenuActionItem(text: "AirPlay", textColor: .primary, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Media Gallery/AirPlay"), color: theme.contextMenu.primaryColor) }, action: { [weak self] _, f in
-                        f(.default)
-                        guard let strongSelf = self else {
-                            return
-                        }
-                        strongSelf.beginAirPlaySetup()
-                    })))
-                }
             }
 
-            return (items: items, topItems: topItems)
-        }
-
-        return combineLatest(queue: Queue.mainQueue(),
-            videoNode.status |> take(1),
-            peer,
-            videoNode.videoQualityStateSignal() |> take(1)
-        )
-        |> take(1)
-        |> map(mapMenu(values:))
-    }
-
-    private var isAirPlayActive = false
-    private var externalVideoPlayer: ExternalVideoPlayer?
-
-    func beginAirPlaySetup() {
-        guard let content = self.item?.content as? NativeVideoContent else {
-            return
-        }
-        if #available(iOS 11.0, *) {
-            self.externalVideoPlayer = ExternalVideoPlayer(context: self.context, content: content)
-            self.externalVideoPlayer?.openRouteSelection()
-            self.externalVideoPlayer?.isActiveUpdated = { [weak self] isActive in
-                if let strongSelf = self {
-                    if strongSelf.isAirPlayActive && !isActive {
-                        strongSelf.externalVideoPlayer = nil
-                    }
-                    strongSelf.isAirPlayActive = isActive
-                    strongSelf.updateDisplayPlaceholder()
-                }
-            }
+            return (items, topItems)
         }
     }
 
@@ -4255,7 +4403,7 @@ final class HeaderContextReferenceContentSource: ContextReferenceContentSource {
     }
 
     func transitionInfo() -> ContextControllerReferenceViewInfo? {
-        return ContextControllerReferenceViewInfo(referenceView: self.sourceView, contentAreaInScreenSpace: UIScreen.main.bounds, actionsPosition: self.actionsOnTop ? .top : .bottom)
+        return ContextControllerReferenceViewInfo(referenceView: self.sourceView, contentAreaInScreenSpace: mainWindowScreenBounds, actionsPosition: self.actionsOnTop ? .top : .bottom)
     }
 }
 

@@ -30,15 +30,14 @@ private func totalDiskSpace() -> Int64 {
     }
 }
 
-// MARK: Swiftgram
 private let maximumCacheSizeValues: [Int32] = {
     let diskSpace = totalDiskSpace()
     if diskSpace > 100 * 1024 * 1024 * 1024 {
-        return [1, 5, 20, 50, Int32.max]
+        return [5, 20, 50, Int32.max]
     } else if diskSpace > 50 * 1024 * 1024 * 1024 {
-        return [1, 5, 16, 32, Int32.max]
+        return [5, 16, 32, Int32.max]
     } else if diskSpace > 24 * 1024 * 1024 * 1024 {
-        return [1, 2, 8, 16, Int32.max]
+        return [2, 8, 16, Int32.max]
     } else {
         return [1, 4, 8, Int32.max]
     }
@@ -84,8 +83,7 @@ final class StorageKeepSizeComponent: Component {
         private weak var state: EmptyComponentState?
         
         override init(frame: CGRect) {
-            // MARK: Swiftgram
-            self.titles = (0 ..< 5).map { _ in ComponentView<Empty>() }
+            self.titles = (0 ..< 4).map { _ in ComponentView<Empty>() }
             self.slider = ComponentView<Empty>()
             
             super.init(frame: frame)
@@ -126,6 +124,9 @@ final class StorageKeepSizeComponent: Component {
                 let titleSize = titleSizes[i]
                 if let titleView = self.titles[i].view {
                     if titleView.superview == nil {
+                        // The stop labels are read as the slider's value instead.
+                        titleView.isAccessibilityElement = false
+                        titleView.accessibilityElementsHidden = true
                         self.addSubview(titleView)
                     }
                     
@@ -144,7 +145,7 @@ final class StorageKeepSizeComponent: Component {
                 component: AnyComponent(
                     SliderComponent(
                         content: .discrete(.init(
-                            valueCount: 5, // MARK: Swiftgram
+                            valueCount: 4,
                             value: maximumCacheSizeValues.firstIndex(where: { $0 == component.value }) ?? 0,
                             markPositions: true,
                             valueUpdated: { value in
@@ -154,7 +155,9 @@ final class StorageKeepSizeComponent: Component {
                         )),
                         useNative: true,
                         trackBackgroundColor: component.theme.list.itemSwitchColors.frameColor,
-                        trackForegroundColor: component.theme.list.itemAccentColor
+                        trackForegroundColor: component.theme.list.itemAccentColor,
+                        accessibilityLabel: component.strings.Cache_MaximumCacheSize,
+                        accessibilityValue: stringForCacheSize(strings: component.strings, size: component.value)
                     )
                 ),
                 environment: {},

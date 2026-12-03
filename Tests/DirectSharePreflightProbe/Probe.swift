@@ -1,6 +1,6 @@
 import Foundation
 import Darwin
-import SGAppGroupIdentifier
+import WyGramSupport
 
 @main struct Probe {
     static var checks: [[String: Any]] = []

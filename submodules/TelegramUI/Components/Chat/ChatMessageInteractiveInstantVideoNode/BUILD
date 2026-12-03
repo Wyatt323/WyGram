@@ -11,10 +11,11 @@ swift_library(
         #"-Xfrontend", "-debug-time-function-bodies"
     ],
     deps = [
+        "//Nagram/SensitiveMedia:NagramSensitiveMedia", # MARK: NAGRAM
+        "//Nagram/Settings:NagramSettings", # MARK: NAGRAM
         "//submodules/AsyncDisplayKit",
         "//submodules/Display",
         "//submodules/SSignalKit/SwiftSignalKit",
-        "//submodules/Postbox",
         "//submodules/TelegramCore",
         "//submodules/MediaPlayer:UniversalMediaPlayer",
         "//submodules/TelegramPresentationData",
@@ -26,10 +27,12 @@ swift_library(
         "//submodules/FileMediaResourceStatus",
         "//submodules/Components/HierarchyTrackingLayer",
         "//submodules/ComponentFlow",
+        "//submodules/TelegramUI/Components/StaticGlassBackground",
         "//submodules/TelegramUI/Components/AudioTranscriptionButtonComponent",
         "//submodules/UndoUI",
         "//submodules/TelegramNotices",
         "//submodules/Markdown",
+        "//Nagram/Transcription:NagramTranscription",  # MARK: NAGRAM
         "//submodules/TextFormat",
         "//submodules/InvisibleInkDustNode",
         "//submodules/TelegramUI/Components/Chat/ChatMessageForwardInfoNode",

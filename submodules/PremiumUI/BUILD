@@ -48,10 +48,6 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-sgdeps = [
-    "//Swiftgram/SGStrings:SGStrings"
-]
-
 swift_library(
     name = "PremiumUI",
     module_name = "PremiumUI",
@@ -64,7 +60,7 @@ swift_library(
     data = [
         ":PremiumUIBundle",
     ],
-    deps = sgdeps + [
+    deps = [
         "//submodules/SSignalKit/SwiftSignalKit:SwiftSignalKit",
         "//submodules/AsyncDisplayKit:AsyncDisplayKit",
         "//submodules/Display:Display",

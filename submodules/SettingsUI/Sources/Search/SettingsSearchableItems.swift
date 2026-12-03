@@ -30,6 +30,9 @@ import QuickReactionSetupController
 import AvatarEditorScreen
 import PeerSelectionScreen
 import DeviceModel
+// MARK: NAGRAM — Nagram 设置项加入设置搜索
+import NagramSettingsUI
+import DebugSettingsUI
 
 enum SettingsSearchableItemIcon {
     case profile
@@ -58,6 +61,8 @@ enum SettingsSearchableItemIcon {
     case myProfile
     case gift
     case powerSaving
+    // MARK: NAGRAM
+    case nagram
 }
 
 public enum SettingsSearchableItemPresentation {
@@ -97,6 +102,28 @@ public struct SettingsSearchableItem {
     func withUpdatedTitle(_ title: String) -> SettingsSearchableItem {
         return SettingsSearchableItem(id: self.id, title: title, alternate: self.alternate, icon: self.icon, breadcrumbs: self.breadcrumbs, isVisible: self.isVisible,  present: self.present)
     }
+}
+
+private func presentPasscodeSettingsFromSearch(context: AccountContext, focusOnItemTag: PasscodeOptionsEntryTag? = nil, present: @escaping (SettingsSearchableItemPresentation, ViewController?) -> Void) {
+    weak var accessController: ViewController?
+    let _ = passcodeOptionsAccessController(context: context, replaceController: { controller in
+        guard let navigation = accessController?.navigationController as? NavigationController else { return }
+        accessController = controller
+        navigation.replaceTopController(controller, animated: true)
+    }, authorizationCompleted: { result in
+        guard case let .success(session) = result else { return }
+        let controller = passcodeOptionsController(context: context, focusOnItemTag: focusOnItemTag, settingsSession: session)
+        if let navigation = accessController?.navigationController as? NavigationController {
+            navigation.replaceTopController(controller, animated: true)
+        } else {
+            present(.push, controller)
+        }
+    }).start(next: { controller in
+        if let controller {
+            accessController = controller
+            present(.push, controller)
+        }
+    })
 }
 
 private func synonyms(_ string: String?) -> [String] {
@@ -574,20 +601,7 @@ private func premiumSearchableItems(context: AccountContext) -> [SettingsSearcha
             completion: nil
         )
     }
-    
-    items.append(
-        SettingsSearchableItem(
-            id: "premium/doubled-limits",
-            title: strings.Premium_DoubledLimits,
-            alternate: synonyms(strings.SettingsSearch_Synonyms_Premium_DoubledLimits),
-            icon: icon,
-            breadcrumbs: [strings.Settings_Premium],
-            present: { _, _, present in
-                presentDemo(.doubleLimits, present)
-            }
-        )
-    )
-    
+        
     items.append(
         SettingsSearchableItem(
             id: "premium/unlimited-cloud-storage",
@@ -845,7 +859,7 @@ private func premiumSearchableItems(context: AccountContext) -> [SettingsSearcha
                                     let resultController = UndoOverlayController(
                                         presentationData: presentationData,
                                         content: .universal(
-                                            animation: "StarsSend",
+                                            animation: "star_reaction_appear",
                                             scale: 0.066,
                                             colors: [:],
                                             title: nil,
@@ -2816,16 +2830,7 @@ private func privacySearchableItems(context: AccountContext, privacySettings: Ac
             icon: icon,
             breadcrumbs: [strings.Settings_PrivacySettings],
             present: { context, _, present in
-                let _ = passcodeOptionsAccessController(context: context, pushController: { c in
-                    present(.push, c)
-                }, completion: { animated in
-                    let controller = passcodeOptionsController(context: context)
-                    present(.push, controller)
-                }).start(next: { controller in
-                    if let controller {
-                        present(.push, controller)
-                    }
-                })
+                presentPasscodeSettingsFromSearch(context: context, present: present)
             }
         )
     )
@@ -2836,16 +2841,7 @@ private func privacySearchableItems(context: AccountContext, privacySettings: Ac
             breadcrumbs: [strings.Settings_PrivacySettings, passcodeTitle],
             isVisible: false,
             present: { context, _, present in
-                let _ = passcodeOptionsAccessController(context: context, pushController: { c in
-                    present(.push, c)
-                }, completion: { animated in
-                    let controller = passcodeOptionsController(context: context, focusOnItemTag: .togglePasscode)
-                    present(.push, controller)
-                }).start(next: { controller in
-                    if let controller {
-                        present(.push, controller)
-                    }
-                })
+                presentPasscodeSettingsFromSearch(context: context, focusOnItemTag: .togglePasscode, present: present)
             }
         )
     )
@@ -2856,16 +2852,7 @@ private func privacySearchableItems(context: AccountContext, privacySettings: Ac
             breadcrumbs: [strings.Settings_PrivacySettings, passcodeTitle],
             isVisible: false,
             present: { context, _, present in
-                let _ = passcodeOptionsAccessController(context: context, pushController: { c in
-                    present(.push, c)
-                }, completion: { animated in
-                    let controller = passcodeOptionsController(context: context, focusOnItemTag: .changePasscode)
-                    present(.push, controller)
-                }).start(next: { controller in
-                    if let controller {
-                        present(.push, controller)
-                    }
-                })
+                presentPasscodeSettingsFromSearch(context: context, focusOnItemTag: .changePasscode, present: present)
             }
         )
     )
@@ -2876,16 +2863,7 @@ private func privacySearchableItems(context: AccountContext, privacySettings: Ac
             breadcrumbs: [strings.Settings_PrivacySettings, passcodeTitle],
             isVisible: false,
             present: { context, _, present in
-                let _ = passcodeOptionsAccessController(context: context, pushController: { c in
-                    present(.push, c)
-                }, completion: { animated in
-                    let controller = passcodeOptionsController(context: context, focusOnItemTag: .autolock)
-                    present(.push, controller)
-                }).start(next: { controller in
-                    if let controller {
-                        present(.push, controller)
-                    }
-                })
+                presentPasscodeSettingsFromSearch(context: context, focusOnItemTag: .autolock, present: present)
             }
         )
     )
@@ -2896,16 +2874,7 @@ private func privacySearchableItems(context: AccountContext, privacySettings: Ac
             breadcrumbs: [strings.Settings_PrivacySettings, passcodeTitle],
             isVisible: false,
             present: { context, _, present in
-                let _ = passcodeOptionsAccessController(context: context, pushController: { c in
-                    present(.push, c)
-                }, completion: { animated in
-                    let controller = passcodeOptionsController(context: context, focusOnItemTag: .touchId)
-                    present(.push, controller)
-                }).start(next: { controller in
-                    if let controller {
-                        present(.push, controller)
-                    }
-                })
+                presentPasscodeSettingsFromSearch(context: context, focusOnItemTag: .touchId, present: present)
             }
         )
     )
@@ -3022,19 +2991,7 @@ private func privacySearchableItems(context: AccountContext, privacySettings: Ac
             icon: icon,
             breadcrumbs: [strings.Settings_PrivacySettings],
             present: { context, navigationController, present in
-                let settingsPromise: Promise<TwoStepAuthData?>
-                if let rootController = context.sharedContext.mainWindow?.viewController as? TelegramRootControllerInterface, let current = rootController.getTwoStepAuthData() {
-                    settingsPromise = current
-                } else {
-                    settingsPromise = Promise()
-                    settingsPromise.set(
-                        context.engine.auth.twoStepAuthData()
-                        |> map(Optional.init)
-                        |> `catch` { _ -> Signal<TwoStepAuthData?, NoError> in
-                            return .single(nil)
-                        }
-                    )
-                }
+                let settingsPromise = context.twoStepAuthData
                 
                 let _ = (settingsPromise.get()
                 |> take(1)
@@ -3889,6 +3846,24 @@ private func energySavingSearchableItems(context: AccountContext) -> [SettingsSe
     ]
 }
 
+// MARK: NAGRAM — Nagram 设置项（含子页面内的行）：条目表来自 NagramSettingsUI，打开即跳到对应行并高亮。
+private func nagramSearchableItems(context: AccountContext) -> [SettingsSearchableItem] {
+    let strings = context.sharedContext.currentPresentationData.with { $0 }.strings
+    
+    return nagramSettingsSearchEntries(lang: strings.baseLanguageCode).map { entry in
+        return SettingsSearchableItem(
+            id: entry.id,
+            title: entry.title,
+            alternate: entry.alternate,
+            icon: .nagram,
+            breadcrumbs: entry.breadcrumbs,
+            present: { context, _, present in
+                present(.push, entry.makeController(context))
+            }
+        )
+    }
+}
+
 private func appearanceSearchableItems(context: AccountContext) -> [SettingsSearchableItem] {
     let icon: SettingsSearchableItemIcon = .appearance
     let strings = context.sharedContext.currentPresentationData.with { $0 }.strings
@@ -4119,6 +4094,19 @@ private func appearanceSearchableItems(context: AccountContext) -> [SettingsSear
                 }
             )
         )
+    }
+    // Without bubbles Appearance hides Chat Themes and Chat Background, so search leaves out their screens too.
+    if !context.sharedContext.currentPresentationData.with({ $0 }).chatBubbleCorners.bubbleMode {
+        let hiddenIds: Set<AnyHashable> = [
+            "appearance/wallpapers",
+            "appearance/wallpapers/edit",
+            "appearance/wallpapers/set",
+            "appearance/wallpapers/choose-photo",
+            "appearance/themes",
+            "appearance/themes/edit",
+            "appearance/themes/create"
+        ]
+        items = items.filter { !hiddenIds.contains($0.id) }
     }
     return items
 }
@@ -4424,6 +4412,16 @@ func settingsSearchableItems(
         let strings = context.sharedContext.currentPresentationData.with { $0 }.strings
         
         var allItems: [SettingsSearchableItem] = []
+
+        allItems.append(SettingsSearchableItem(
+            id: "debug/crash_reports",
+            title: "Crash Logs",
+            icon: .support,
+            breadcrumbs: ["Debug Settings"],
+            present: { context, _, present in
+                present(.push, crashReportsController(sharedContext: context.sharedContext, context: context))
+            }
+        ))
         
         let profileItems = profileSearchableItems(context: context, canAddAccount: canAddAccount)
         allItems.append(contentsOf: profileItems)
@@ -4470,6 +4468,10 @@ func settingsSearchableItems(
         let powerSavingItems = energySavingSearchableItems(context: context)
         allItems.append(contentsOf: powerSavingItems)
         
+        // MARK: NAGRAM
+        let nagramItems = nagramSearchableItems(context: context)
+        allItems.append(contentsOf: nagramItems)
+        
         let languageItems = languageSearchableItems(context: context, localizations: localizations)
         allItems.append(contentsOf: languageItems)
         
@@ -4478,6 +4480,7 @@ func settingsSearchableItems(
         
         let storiesItems = myProfileSearchableItems(context: context)
         allItems.append(contentsOf: storiesItems)
+        
         if let hasTwoStepAuth = hasTwoStepAuth,
            hasTwoStepAuth {
             let passport = SettingsSearchableItem(
@@ -4588,12 +4591,21 @@ func searchSettingsItems(items: [SettingsSearchableItem], query: String) -> [Set
                 }
             }
         }
+        // MARK: NAGRAM — 子串匹配只看标题和别名，不含面包屑。
+        let nagramSubstringText = string
         if item.breadcrumbs.count > 1 {
             string += " \(item.breadcrumbs.suffix(from: 1).joined(separator: " "))"
         }
         
         let tokens = stringTokens(string)
-        if showAll || matchStringTokens(tokens, with: queryTokens) {
+        var matches = showAll || matchStringTokens(tokens, with: queryTokens)
+        // MARK: NAGRAM — 上游按系统分词做词前缀匹配，中文从词中间搜不到；Nagram 条目对 CJK 查询词补子串匹配。
+        if !matches, case .nagram = item.icon {
+            matches = nagramSettingsSearchMatchesSubstring(query: query, text: nagramSubstringText, matchesWord: { word in
+                return matchStringTokens(tokens, with: stringTokens(word))
+            })
+        }
+        if matches {
             var item = item
             if item.title.isEmpty && !item.isVisible, let id = item.id.base as? String {
                 item = item.withUpdatedTitle(id)

@@ -15,6 +15,7 @@ import TopMessageReactions
 import GlassBackgroundComponent
 import ComponentFlow
 import ComponentDisplayAdapters
+import NagramStrings // MARK: NAGRAM
 
 private final class ChatMessageSelectionInputPanelNodeViewForOverlayContent: UIView, ChatInputPanelViewForOverlayContent {
     var reactionContextNode: ReactionContextNode?
@@ -123,19 +124,14 @@ private final class GlassButtonView: UIView {
         }
     }
     
-    // MARK: Swiftgram
-    var image: UIImage? {
-        didSet {
-            self.iconView.image = image?.withRenderingMode(.alwaysTemplate)
-            if let params = self.params {
-                self.updateImpl(params: params, transition: .immediate)
-            }
-        }
+    /// The source for a context menu this button opens: its glass, which morphs into the menu.
+    var menuSourceView: UIView {
+        return self.backgroundView
     }
-    //
     
     override init(frame: CGRect) {
         self.backgroundView = GlassBackgroundView()
+        self.backgroundView.morphsIntoContextMenu = true
         
         self.iconView = GlassBackgroundView.ContentImageView()
         self.backgroundView.contentView.addSubview(self.iconView)
@@ -192,10 +188,9 @@ public final class ChatMessageSelectionInputPanelNode: ChatInputPanelNode {
     private let deleteButton: GlassButtonView
     private let reportButton: GlassButtonView
     private let forwardButton: GlassButtonView
-    // MARK: Swiftgram
-    private let cloudButton: GlassButtonView
-    private let forwardHideNamesButton: GlassButtonView
-    //
+    private let saveButton: GlassButtonView // MARK: NAGRAM
+    private var isSavingSelection = false // MARK: NAGRAM
+    private var areSelectionActionsCurrent = false // MARK: NAGRAM
     private let shareButton: GlassButtonView
     private let tagButton: GlassButtonView
     private let tagEditButton: GlassButtonView
@@ -239,19 +234,14 @@ public final class ChatMessageSelectionInputPanelNode: ChatInputPanelNode {
         self.forwardButton.icon = "Chat/Input/Accessory Panels/MessageSelectionForward"
         self.forwardButton.isAccessibilityElement = true
         self.forwardButton.accessibilityLabel = strings.VoiceOver_MessageContextForward
-
-        // MARK: Swiftgram
-        self.cloudButton = GlassButtonView()
-        self.cloudButton.icon = "SaveToCloud"
-        self.cloudButton.isAccessibilityElement = true
-        self.cloudButton.accessibilityLabel = "Save To Cloud"
-
-        self.forwardHideNamesButton = GlassButtonView()
-        self.forwardHideNamesButton.image = generateTintedImage(image: UIImage(bundleImageName: "Avatar/AnonymousSenderIcon"), color: theme.chat.inputPanel.panelControlAccentColor, customSize: CGSize(width: 28.0, height: 28.0))
-        self.forwardHideNamesButton.isAccessibilityElement = true
-        self.forwardHideNamesButton.accessibilityLabel = "Hide Sender Name"
-        //
         
+        // MARK: NAGRAM
+        self.saveButton = GlassButtonView()
+        self.saveButton.icon = "Instant View/Bookmark"
+        self.saveButton.isAccessibilityElement = true
+        self.saveButton.accessibilityLabel = strings.DialogList_SavedMessages
+        self.saveButton.isEnabled = false
+
         self.shareButton = GlassButtonView()
         self.shareButton.icon = "Chat/Input/Accessory Panels/MessageSelectionAction"
         self.shareButton.isAccessibilityElement = true
@@ -274,8 +264,7 @@ public final class ChatMessageSelectionInputPanelNode: ChatInputPanelNode {
         self.view.addSubview(self.deleteButton)
         self.view.addSubview(self.reportButton)
         self.view.addSubview(self.forwardButton)
-        self.view.addSubview(self.cloudButton) // MARK: Swiftgram
-        self.view.addSubview(self.forwardHideNamesButton) // MARK: Swiftgram
+        self.view.addSubview(self.saveButton) // MARK: NAGRAM
         self.view.addSubview(self.shareButton)
         self.view.addSubview(self.tagButton)
         self.view.addSubview(self.tagEditButton)
@@ -284,18 +273,11 @@ public final class ChatMessageSelectionInputPanelNode: ChatInputPanelNode {
         
         self.forwardButton.isImplicitlyDisabled = true
         self.shareButton.isImplicitlyDisabled = true
-        // MARK: Swiftgram
-        self.cloudButton.isImplicitlyDisabled = true
-        self.forwardHideNamesButton.isImplicitlyDisabled = true
-        //
         
         self.deleteButton.button.addTarget(self, action: #selector(self.deleteButtonPressed), for: .touchUpInside)
         self.reportButton.button.addTarget(self, action: #selector(self.reportButtonPressed), for: .touchUpInside)
         self.forwardButton.button.addTarget(self, action: #selector(self.forwardButtonPressed), for: .touchUpInside)
-        // MARK: Swiftgram
-        self.cloudButton.button.addTarget(self, action: #selector(self.cloudButtonPressed), for: .touchUpInside)
-        self.forwardHideNamesButton.button.addTarget(self, action: #selector(self.forwardHideNamesButtonPressed), for: .touchUpInside)
-        //
+        self.saveButton.button.addTarget(self, action: #selector(self.saveButtonPressed), for: .touchUpInside) // MARK: NAGRAM
         self.shareButton.button.addTarget(self, action: #selector(self.shareButtonPressed), for: .touchUpInside)
         self.tagButton.button.addTarget(self, action: #selector(self.tagButtonPressed), for: .touchUpInside)
         self.tagEditButton.button.addTarget(self, action: #selector(self.tagButtonPressed), for: .touchUpInside)
@@ -307,10 +289,9 @@ public final class ChatMessageSelectionInputPanelNode: ChatInputPanelNode {
     
     private func updateActions() {
         self.forwardButton.isEnabled = self.selectedMessages.count != 0
-        // MARK: Swiftgram
-        self.cloudButton.isEnabled = self.forwardButton.isEnabled
-        self.forwardHideNamesButton.isEnabled = self.forwardButton.isEnabled
-        //
+        // MARK: NAGRAM - Preserve the button layout while refreshing selection permissions.
+        self.areSelectionActionsCurrent = false
+        self.saveButton.isUserInteractionEnabled = false
         
         if self.selectedMessages.isEmpty {
             self.actions = nil
@@ -319,9 +300,15 @@ public final class ChatMessageSelectionInputPanelNode: ChatInputPanelNode {
             }
             self.canDeleteMessagesDisposable.set(nil)
         } else if let context = self.context {
-            self.canDeleteMessagesDisposable.set((context.sharedContext.chatAvailableMessageActions(engine: context.engine, accountPeerId: context.account.peerId, messageIds: self.selectedMessages, keepUpdated: true)
+            let selectedMessages = self.selectedMessages // MARK: NAGRAM
+            self.canDeleteMessagesDisposable.set((context.sharedContext.chatAvailableMessageActions(engine: context.engine, accountPeerId: context.account.peerId, messageIds: selectedMessages, keepUpdated: true)
             |> deliverOnMainQueue).startStrict(next: { [weak self] actions in
                 if let strongSelf = self {
+                    // MARK: NAGRAM
+                    guard strongSelf.selectedMessages == selectedMessages else {
+                        return
+                    }
+                    strongSelf.areSelectionActionsCurrent = true
                     strongSelf.actions = actions
                     if let (width, leftInset, rightInset, bottomInset, additionalSideInsets, maxHeight, maxOverlayHeight: maxOverlayHeight, metrics, isSecondary, isMediaInputExpanded, deviceMetrics) = strongSelf.validLayout, let interfaceState = strongSelf.presentationInterfaceState {
                         let _ = strongSelf.updateLayout(width: width, leftInset: leftInset, rightInset: rightInset, bottomInset: bottomInset, additionalSideInsets: additionalSideInsets, maxHeight: maxHeight, maxOverlayHeight: maxOverlayHeight, isSecondary: isSecondary, transition: .immediate, interfaceState: interfaceState, metrics: metrics, deviceMetrics: deviceMetrics, isMediaInputExpanded: isMediaInputExpanded)
@@ -338,7 +325,7 @@ public final class ChatMessageSelectionInputPanelNode: ChatInputPanelNode {
     }
     
     @objc private func deleteButtonPressed() {
-        self.interfaceInteraction?.deleteSelectedMessages(self.deleteButton)
+        self.interfaceInteraction?.deleteSelectedMessages(self.deleteButton.menuSourceView)
     }
     
     @objc private func reportButtonPressed() {
@@ -352,33 +339,54 @@ public final class ChatMessageSelectionInputPanelNode: ChatInputPanelNode {
         if let actions = self.actions, actions.isCopyProtected {
             self.interfaceInteraction?.displayCopyProtectionTip(self.forwardButton, false)
         } else if !self.forwardButton.isImplicitlyDisabled {
-            self.interfaceInteraction?.forwardSelectedMessages(nil)
+            self.interfaceInteraction?.forwardSelectedMessages()
         }
     }
     
-    // MARK: Swiftgram
-    @objc private func cloudButtonPressed() {
-        if let _ = self.presentationInterfaceState?.renderedPeer?.peer as? TelegramSecretChat {
+    // MARK: NAGRAM
+    @objc private func saveButtonPressed() {
+        guard self.areSelectionActionsCurrent, !self.isSavingSelection, let context = self.context, let actions = self.actions,
+              actions.options.contains(.forward), !self.selectedMessages.isEmpty,
+              self.selectedMessages.allSatisfy({ $0.peerId.namespace != Namespaces.Peer.SecretChat }) else {
             return
         }
-        if let actions = self.actions, actions.isCopyProtected {
-            self.interfaceInteraction?.displayCopyProtectionTip(self.cloudButton, false)
-        } else {
-            self.interfaceInteraction?.forwardSelectedMessages("toCloud")
+        if actions.isCopyProtected {
+            self.interfaceInteraction?.displayCopyProtectionTip(self.saveButton, false)
+            return
         }
+        let selectedIds = self.selectedMessages
+        self.isSavingSelection = true
+        self.saveButton.isEnabled = false
+        let _ = (context.engine.data.get(EngineDataMap(selectedIds.map(TelegramEngine.EngineData.Item.Messages.Message.init)))
+        |> deliverOnMainQueue).startStandalone(next: { [weak self] messageMap in
+            guard let self else {
+                return
+            }
+            self.isSavingSelection = false
+            guard self.areSelectionActionsCurrent, self.selectedMessages == selectedIds, let currentActions = self.actions,
+                  currentActions.options.contains(.forward), !currentActions.isCopyProtected else {
+                self.updateActions()
+                return
+            }
+            self.saveButton.isEnabled = true
+            let messages = messageMap.values.compactMap { $0 }.sorted { $0.index < $1.index }
+            guard messages.count == selectedIds.count else {
+                self.updateActions()
+                let presentationData = context.sharedContext.currentPresentationData.with { $0 }
+                let alert = ActionSheetController(presentationData: presentationData)
+                alert.setItemGroups([ActionSheetItemGroup(items: [
+                    ActionSheetTextItem(title: ngI18n("Nagram.SaveSelectionUnavailable", presentationData.strings.baseLanguageCode)),
+                    ActionSheetButtonItem(title: presentationData.strings.Common_OK, color: .accent, action: { [weak alert] in
+                        alert?.dismissAnimated()
+                    })
+                ])])
+                context.sharedContext.presentGlobalController(alert, nil)
+                return
+            }
+            self.interfaceInteraction?.saveMessagesToSavedMessages(messages.map { $0._asMessage() })
+        })
     }
 
-    @objc private func forwardHideNamesButtonPressed() {
-        if let _ = self.presentationInterfaceState?.renderedPeer?.peer as? TelegramSecretChat {
-            return
-        }
-        if let actions = self.actions, actions.isCopyProtected {
-            self.interfaceInteraction?.displayCopyProtectionTip(self.forwardHideNamesButton, false)
-        } else {
-            self.interfaceInteraction?.forwardSelectedMessages("hideNames")
-        }
-    }
-    
     @objc private func shareButtonPressed() {
         if let _ = self.presentationInterfaceState?.renderedPeer?.peer as? TelegramSecretChat {
             return
@@ -529,9 +537,6 @@ public final class ChatMessageSelectionInputPanelNode: ChatInputPanelNode {
             self.deleteButton.isEnabled = false
             self.reportButton.isEnabled = false
             self.forwardButton.isImplicitlyDisabled = !actions.options.contains(.forward)
-            // MARK: Swiftgram
-            self.cloudButton.isImplicitlyDisabled = self.forwardButton.isImplicitlyDisabled
-            self.forwardHideNamesButton.isImplicitlyDisabled = self.forwardButton.isImplicitlyDisabled
             
             if self.peerMedia {
                 self.deleteButton.isEnabled = !actions.options.intersection([.deleteLocally, .deleteGlobally]).isEmpty
@@ -571,9 +576,6 @@ public final class ChatMessageSelectionInputPanelNode: ChatInputPanelNode {
             self.tagEditButton.isHidden = true
             self.tagButton.isHidden = true
             self.tagEditButton.isHidden = true
-            // MARK: Swiftgram
-            self.cloudButton.isImplicitlyDisabled = self.forwardButton.isImplicitlyDisabled
-            self.forwardHideNamesButton.isImplicitlyDisabled = self.forwardButton.isImplicitlyDisabled
         }
         
         if self.reportButton.isHidden || (self.peerMedia && self.deleteButton.isHidden && self.reportButton.isHidden) {
@@ -596,7 +598,7 @@ public final class ChatMessageSelectionInputPanelNode: ChatInputPanelNode {
             tagButton = self.tagEditButton
         }
         
-        var buttons: [GlassButtonView] = []
+        var buttons: [GlassButtonView] // MARK: NAGRAM
         if self.reportButton.isHidden {
             if let tagButton {
                 buttons = [
@@ -648,20 +650,15 @@ public final class ChatMessageSelectionInputPanelNode: ChatInputPanelNode {
             }
         }
         
-        let buttonSize = CGSize(width: 40.0, height: 40.0)
+        // MARK: NAGRAM
+        self.saveButton.isHidden = interfaceState.renderedPeer?.peer is TelegramSecretChat
+        self.saveButton.isUserInteractionEnabled = self.areSelectionActionsCurrent
+        self.saveButton.isEnabled = !self.isSavingSelection && !self.selectedMessages.isEmpty && self.actions?.options.contains(.forward) == true
+        if !self.saveButton.isHidden {
+            buttons.insert(self.saveButton, at: buttons.count - 1)
+        }
 
-        // MARK: Swiftgram
-        reportButton.isHidden = true
-        buttons = [
-            self.deleteButton,
-            self.reportButton,
-            self.tagButton,
-            self.shareButton,
-            self.cloudButton,
-            self.forwardHideNamesButton,
-            self.forwardButton
-        ].filter { !$0.isHidden }
-        //
+        let buttonSize = CGSize(width: 40.0, height: 40.0)
         
         let availableWidth = width - leftInset - rightInset
         let spacing: CGFloat = floor((availableWidth - buttonSize.width * CGFloat(buttons.count)) / CGFloat(buttons.count - 1))

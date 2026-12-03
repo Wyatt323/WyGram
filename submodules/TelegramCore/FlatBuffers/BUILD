@@ -6,7 +6,9 @@ swift_library(
     srcs = glob([
         "Sources/**/*.swift",
     ]),
-    copts = [],
+    copts = [
+        "-suppress-warnings",
+    ],
     deps = [
     ],
     visibility = [

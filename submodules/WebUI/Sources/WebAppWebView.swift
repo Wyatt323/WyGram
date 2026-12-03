@@ -133,7 +133,7 @@ final class WebAppWebView: WKWebView {
         return UIEdgeInsets(top: self.customInsets.top, left: self.customInsets.left, bottom: self.customInsets.bottom, right: self.customInsets.right)
     }
     
-    init(userScripts: [WKUserScript] = [], account: Account) {
+    init(account: Account) {
         let configuration = WKWebViewConfiguration()
                 
         if #available(iOS 17.0, *) {
@@ -172,10 +172,6 @@ final class WebAppWebView: WKWebView {
         
         let videoScript = WKUserScript(source: videoSource, injectionTime: .atDocumentStart, forMainFrameOnly: false)
         contentController.addUserScript(videoScript)
-        
-        for userScript in userScripts {
-            contentController.addUserScript(userScript)
-        }
         
         configuration.userContentController = contentController
         
@@ -295,6 +291,13 @@ final class WebAppWebView: WKWebView {
     }
     
     func sendEvent(name: String, data: String?) {
+        // WebKit on iOS 27 kills an app built against the iOS 27 SDK that uses a web view off the main thread.
+        if !Thread.isMainThread {
+            Queue.mainQueue().async { [weak self] in
+                self?.sendEvent(name: name, data: data)
+            }
+            return
+        }
         if self.useSecuredEventProxy {
             guard let trustedOrigin = self.trustedOrigin, self.origin == trustedOrigin else {
                 return

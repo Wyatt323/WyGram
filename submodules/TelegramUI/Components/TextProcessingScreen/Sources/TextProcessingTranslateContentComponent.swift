@@ -9,6 +9,8 @@ import AccountContext
 import MultilineTextComponent
 import BundleIconComponent
 import TelegramCore
+// MARK: NAGRAM — manual single-message translation uses the unified Nagram provider facade.
+import NagramTranslate
 import TranslateUI
 import TooltipComponent
 import Markdown
@@ -108,6 +110,8 @@ final class TextProcessingTranslateContentComponent: Component {
     let strings: PresentationStrings
     let styles: [TextProcessingScreen.Style]
     let inputText: ComposedRichMessage
+    let sensitiveMediaPeerId: EnginePeer.Id? // MARK: NAGRAM
+    let messageId: EngineMessage.Id? // MARK: NAGRAM — chat context for manual translation.
     let externalState: ExternalState
     let mode: Mode
     let appliedPrompt: String?
@@ -127,6 +131,8 @@ final class TextProcessingTranslateContentComponent: Component {
         styles: [TextProcessingScreen.Style],
         externalState: ExternalState,
         inputText: ComposedRichMessage,
+        messageId: EngineMessage.Id?,
+        sensitiveMediaPeerId: EnginePeer.Id?, // MARK: NAGRAM
         mode: Mode,
         appliedPrompt: String?,
         copyAction: (() -> Void)?,
@@ -144,6 +150,8 @@ final class TextProcessingTranslateContentComponent: Component {
         self.styles = styles
         self.externalState = externalState
         self.inputText = inputText
+        self.messageId = messageId
+        self.sensitiveMediaPeerId = sensitiveMediaPeerId // MARK: NAGRAM
         self.mode = mode
         self.appliedPrompt = appliedPrompt
         self.copyAction = copyAction
@@ -173,6 +181,9 @@ final class TextProcessingTranslateContentComponent: Component {
             return false
         }
         if lhs.inputText != rhs.inputText {
+            return false
+        }
+        if lhs.messageId != rhs.messageId || lhs.sensitiveMediaPeerId != rhs.sensitiveMediaPeerId { // MARK: NAGRAM
             return false
         }
         if lhs.mode != rhs.mode {
@@ -235,74 +246,105 @@ final class TextProcessingTranslateContentComponent: Component {
             }
             
             if let result = component.externalState.result, (result.text == nil || force), self.processDisposable == nil {
-                let mappedMode: TelegramComposeAIMessageMode?
-                
-                switch component.mode {
-                case .translate:
-                    mappedMode = .translate(toLanguage: result.language, emojify: component.externalState.emojify, style: component.externalState.style)
-                case .stylize:
-                    if case let .stylize(isComposeWithAI) = component.mode, isComposeWithAI {
-                        if let appliedPrompt = component.appliedPrompt, !appliedPrompt.isEmpty {
-                            mappedMode = .generate(prompt: appliedPrompt)
-                            component.externalState.isProcessing = true
-                            if !self.isUpdating {
-                                self.state?.updated(transition: .spring(duration: 0.4))
-                            }
-                        } else {
-                            mappedMode = nil
-                        }
-                    } else if case .prompt = component.externalState.style {
-                        if let appliedPrompt = component.appliedPrompt, !appliedPrompt.isEmpty {
-                            mappedMode = .stylize(emojify: component.externalState.emojify, style: .prompt(appliedPrompt))
-                            component.externalState.isProcessing = true
-                            if !self.isUpdating {
-                                self.state?.updated(transition: .spring(duration: 0.4))
-                            }
-                        } else {
-                            mappedMode = nil
-                        }
-                    } else if !component.externalState.emojify && component.externalState.style == .neutral {
-                        mappedMode = nil
-                        component.externalState.isProcessing = false
-                        component.externalState.result = (result.language, component.inputText, [])
-                        if !self.isUpdating {
-                            self.state?.updated(transition: .spring(duration: 0.4))
-                        }
-                    } else {
-                        mappedMode = .stylize(emojify: component.externalState.emojify, style: component.externalState.style)
-                    }
-                case .preview:
-                    mappedMode = nil
-                case .fix:
-                    mappedMode = .proofread
-                }
-                
-                if let mappedMode {
+                if case .translate = component.mode, case let .plain(text, entities) = component.inputText {
+                    // MARK: NAGRAM — Keep configured providers and optional LLM chat context for entity-based messages.
+                    let translationService = NagramTranslateService(context: component.context)
                     component.externalState.isProcessing = true
-                    self.processDisposable = (component.context.engine.messages.composeAIMessage(
-                        text: component.inputText,
-                        mode: mappedMode
-                    ) |> deliverOnMainQueue).startStrict(next: { [weak self] processedText in
+                    self.processDisposable = (translationService.translate(
+                        text: text,
+                        toLang: result.language,
+                        entities: entities,
+                        messageId: component.messageId,
+                        fromLang: component.externalState.sourceLanguage
+                    ) |> deliverOnMainQueue).startStrict(next: { [weak self] translatedText in
                         guard let self, let component = self.component else {
                             return
                         }
                         component.externalState.isProcessing = false
-                        component.externalState.result = (result.language, processedText.text, processedText.diffRanges)
+                        let output = translatedText.map { ComposedRichMessage.plain(text: $0.0, entities: $0.1) } ?? component.inputText
+                        component.externalState.result = (result.language, output, [])
                         if !self.isUpdating {
                             self.state?.updated(transition: .spring(duration: 0.4))
                         }
-                    }, error: { [weak self] error in
+                    }, error: { [weak self] _ in
                         guard let self, let component = self.component else {
                             return
                         }
                         component.externalState.isProcessing = false
-                        if case .nonPremiumFlood = error {
-                            component.externalState.nonPremiumFloodTriggered = true
-                        }
                         if !self.isUpdating {
                             self.state?.updated(transition: .spring(duration: 0.4))
                         }
                     })
+                } else {
+                    // Structured rich messages stay on upstream's compose API so their document structure is preserved.
+                    let mappedMode: TelegramComposeAIMessageMode?
+                    switch component.mode {
+                    case .translate:
+                        mappedMode = .translate(toLanguage: result.language, emojify: component.externalState.emojify, style: component.externalState.style)
+                    case .stylize:
+                        if case let .stylize(isComposeWithAI) = component.mode, isComposeWithAI {
+                            if let appliedPrompt = component.appliedPrompt, !appliedPrompt.isEmpty {
+                                mappedMode = .generate(prompt: appliedPrompt)
+                                component.externalState.isProcessing = true
+                                if !self.isUpdating {
+                                    self.state?.updated(transition: .spring(duration: 0.4))
+                                }
+                            } else {
+                                mappedMode = nil
+                            }
+                        } else if case .prompt = component.externalState.style {
+                            if let appliedPrompt = component.appliedPrompt, !appliedPrompt.isEmpty {
+                                mappedMode = .stylize(emojify: component.externalState.emojify, style: .prompt(appliedPrompt))
+                                component.externalState.isProcessing = true
+                                if !self.isUpdating {
+                                    self.state?.updated(transition: .spring(duration: 0.4))
+                                }
+                            } else {
+                                mappedMode = nil
+                            }
+                        } else if !component.externalState.emojify && component.externalState.style == .neutral {
+                            mappedMode = nil
+                            component.externalState.isProcessing = false
+                            component.externalState.result = (result.language, component.inputText, [])
+                            if !self.isUpdating {
+                                self.state?.updated(transition: .spring(duration: 0.4))
+                            }
+                        } else {
+                            mappedMode = .stylize(emojify: component.externalState.emojify, style: component.externalState.style)
+                        }
+                    case .preview:
+                        mappedMode = nil
+                    case .fix:
+                        mappedMode = .proofread
+                    }
+                    
+                    if let mappedMode {
+                        component.externalState.isProcessing = true
+                        self.processDisposable = (component.context.engine.messages.composeAIMessage(
+                            text: component.inputText,
+                            mode: mappedMode
+                        ) |> deliverOnMainQueue).startStrict(next: { [weak self] processedText in
+                            guard let self, let component = self.component else {
+                                return
+                            }
+                            component.externalState.isProcessing = false
+                            component.externalState.result = (result.language, processedText.text, processedText.diffRanges)
+                            if !self.isUpdating {
+                                self.state?.updated(transition: .spring(duration: 0.4))
+                            }
+                        }, error: { [weak self] error in
+                            guard let self, let component = self.component else {
+                                return
+                            }
+                            component.externalState.isProcessing = false
+                            if case .nonPremiumFlood = error {
+                                component.externalState.nonPremiumFloodTriggered = true
+                            }
+                            if !self.isUpdating {
+                                self.state?.updated(transition: .spring(duration: 0.4))
+                            }
+                        })
+                    }
                 }
             }
         }
@@ -664,6 +706,7 @@ final class TextProcessingTranslateContentComponent: Component {
                     transition: transition,
                     component: AnyComponent(TextProcessingTextAreaComponent(
                         context: component.context,
+                        sensitiveMediaPeerId: component.sensitiveMediaPeerId, // MARK: NAGRAM
                         theme: component.theme,
                         strings: component.strings,
                         titleFormat: fromFormat,
@@ -723,6 +766,7 @@ final class TextProcessingTranslateContentComponent: Component {
                 transition: transition,
                 component: AnyComponent(TextProcessingTextAreaComponent(
                     context: component.context,
+                    sensitiveMediaPeerId: component.sensitiveMediaPeerId, // MARK: NAGRAM
                     theme: component.theme,
                     strings: component.strings,
                     titleFormat: toFormat,

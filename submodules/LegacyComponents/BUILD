@@ -1,4 +1,6 @@
 
+load("@rules_cc//cc:objc_library.bzl", "objc_library")
+
 filegroup(
     name = "LegacyComponentsResources",
     srcs = glob([
@@ -30,6 +32,7 @@ objc_library(
     ]),
     copts = [
         "-Werror",
+        # MARK: NAGRAM — Xcode 26 deprecates APIs still used throughout this legacy target.
         "-Wno-error=deprecated-declarations",
     ],
     includes = [
@@ -43,6 +46,9 @@ objc_library(
         "Foundation",
         "UIKIt",
         "QuickLook",
+        # TGMediaPickerGalleryVideoItemView uses MPVolumeView; declared here so a test bundle that links this
+        # library without the app's other MediaPlayer clients still resolves it.
+        "MediaPlayer",
         "CoreMotion",
     ],
     weak_sdk_frameworks = [

@@ -12,6 +12,8 @@ import TextFormat
 import Markdown
 import Display
 import TelegramStringFormatting
+import NagramSettings // MARK: NAGRAM
+import NagramStrings // MARK: NAGRAM
 
 struct ChatHistoryEntriesForViewState {
     private var messageStableIdToLocalId: [UInt32: Int64] = [:]
@@ -31,6 +33,34 @@ struct ChatHistoryEntriesForViewState {
             }
         }
     }
+}
+
+/// Whether `message` is the root of the forum topic `location` shows, which the topic's history does not display: its
+/// `topicCreated` action, or the `groupCreated` one in a monoforum channel's or a forum bot's topic.
+func isUndisplayedForumTopicRoot(_ message: Message, location: ChatLocation, additionalData: [AdditionalMessageHistoryViewDataEntry]) -> Bool {
+    guard case let .replyThread(replyThreadMessage) = location, replyThreadMessage.isForumPost else {
+        return false
+    }
+    for media in message.media {
+        if let action = media as? TelegramMediaAction {
+            if case .topicCreated = action.action {
+                return true
+            } else if case .groupCreated = action.action {
+                var chatPeer: Peer?
+                for entry in additionalData {
+                    if case let .peer(_, peer) = entry {
+                        chatPeer = peer
+                    }
+                }
+                if let channel = chatPeer as? TelegramChannel, channel.isMonoForum {
+                    return true
+                } else if let user = chatPeer as? TelegramUser, user.isForum {
+                    return true
+                }
+            }
+        }
+    }
+    return false
 }
 
 func chatHistoryEntriesForView(
@@ -141,8 +171,11 @@ func chatHistoryEntriesForView(
     }
     
     var count = 0
+    let nagramRegexFilterPeerId = location.peerId?.toInt64() // MARK: NAGRAM
+    let nagramIncomingRegexFilterMatcher = NagramSettings.shared.regexFilterMatcher(peerId: nagramRegexFilterPeerId, isOutgoing: false) // MARK: NAGRAM
+    let nagramOutgoingRegexFilterMatcher = NagramSettings.shared.regexFilterMatcher(peerId: nagramRegexFilterPeerId, isOutgoing: true) // MARK: NAGRAM
     loop: for entry in view.entries {
-        var message = entry.message
+        var message = entry.message.withAppliedEphemeralReplacementMessage()
         var isRead = entry.isRead
         
         var pinToTop = false
@@ -153,26 +186,39 @@ func chatHistoryEntriesForView(
         if pendingRemovedMessages.contains(message.id) {
             continue
         }
+
+        let nagramRegexFilterMatcher = message.effectivelyIncoming(context.account.peerId) ? nagramIncomingRegexFilterMatcher : nagramOutgoingRegexFilterMatcher // MARK: NAGRAM
+        if let nagramRegexFilterMatcher { // MARK: NAGRAM — 正则消息过滤只影响聊天展示，不写回 Postbox。
+            // A rich message's text is in its blocks: it can be hidden, but its text is not rewritten.
+            let isRichMessage = message.text.isEmpty && message.richText != nil
+            switch nagramRegexFilterMatcher.apply(to: message.nagramRegexFilterText, authorPeerId: message.author?.id.id._internalGetInt64Value()) {
+            case .hidden:
+                continue
+            case .contentHidden:
+                let text = ngI18n("Nagram.RegexFilters.ContentHidden", presentationData.strings.baseLanguageCode)
+                let attributes = message.attributes.filter { !($0 is TextEntitiesMessageAttribute) && !($0 is RichTextMessageAttribute) }
+                message = message.withUpdatedText(text).withUpdatedAttributes(attributes)
+            case let .visible(text, spoilerRanges):
+                if !isRichMessage && (text != message.text || !spoilerRanges.isEmpty) {
+                    let attributes = message.attributes.filter { !($0 is TextEntitiesMessageAttribute) }
+                    var textEntities: [MessageTextEntity] = text == message.text ? (message.textEntitiesAttribute?.entities ?? []) : []
+                    for range in spoilerRanges {
+                        textEntities.append(MessageTextEntity(range: range, type: .Spoiler))
+                    }
+                    let updatedAttributes: [MessageAttribute]
+                    if textEntities.isEmpty {
+                        updatedAttributes = attributes
+                    } else {
+                        updatedAttributes = attributes + [TextEntitiesMessageAttribute(entities: textEntities)]
+                    }
+                    message = message.withUpdatedText(text).withUpdatedAttributes(updatedAttributes)
+                }
+            }
+        }
         
         if case let .replyThread(replyThreadMessage) = location, replyThreadMessage.isForumPost {
-            for media in message.media {
-                if let action = media as? TelegramMediaAction {
-                    if case .topicCreated = action.action {
-                        continue loop
-                    } else if case .groupCreated = action.action {
-                        var chatPeer: Peer?
-                        for entry in view.additionalData {
-                            if case let .peer(_, peer) = entry {
-                                chatPeer = peer
-                            }
-                        }
-                        if let channel = chatPeer as? TelegramChannel, channel.isMonoForum {
-                            continue loop
-                        } else if let user = chatPeer as? TelegramUser, user.isForum {
-                            continue loop
-                        }
-                    }
-                }
+            if isUndisplayedForumTopicRoot(message, location: location, additionalData: view.additionalData) {
+                continue loop
             }
         } else if case .peer = location {
             for media in message.media {
@@ -274,6 +320,8 @@ func chatHistoryEntriesForView(
                         
                         var currentMessages: [(Message, Bool, ChatHistoryMessageSelection, ChatMessageEntryAttributes, MessageHistoryEntryLocation?)] = []
                         
+                        var currentAttributes = currentAttributes
+                        currentAttributes.groupStableId = nil
                         currentMessages.append((currentMessage, currentIsRead, currentSelection, currentAttributes, currentLocation))
                         if reverseGroupedMessages {
                             currentMessages.insert((message, isRead, selection, attributes, entry.location), at: 0)
@@ -295,6 +343,12 @@ func chatHistoryEntriesForView(
                     }
                 }
                 if !found {
+                    var attributes = attributes
+                    if groupMessages {
+                        // Alone so far: keep the identity of the album entry it becomes once another of
+                        // the album's messages loads. Not when albums are split into messages below.
+                        attributes.groupStableId = groupStableId
+                    }
                     entries.append(.MessageEntry(message, presentationData, isRead, entry.location, selection, attributes))
                 }
             } else {
@@ -440,22 +494,36 @@ func chatHistoryEntriesForView(
     }
         
     if let maxReadIndex = view.maxReadIndex, includeUnreadEntry {
-        var i = 0
-        let unreadEntry: ChatHistoryEntry = .UnreadEntry(maxReadIndex, presentationData)
-        for entry in entries {
-            if case let .MessageGroupEntry(_, messages, _) = entry {
-                if !messages.isEmpty && maxReadIndex >= messages[0].0.index {
-                    i += 1
-                    continue
-                }
+        let hasVisibleUnreadMessages = entries.contains { entry -> Bool in
+            switch entry {
+            case let .MessageEntry(message, _, _, _, _, _):
+                return message.index > maxReadIndex
+            case let .MessageGroupEntry(_, messages, _):
+                return messages.contains(where: { item in
+                    return item.0.index > maxReadIndex
+                })
+            default:
+                return false
             }
-            if entry > unreadEntry {
-                if i != 0 {
-                    entries.insert(unreadEntry, at: i)
+        }
+        if hasVisibleUnreadMessages { // MARK: NAGRAM — hide 规则过滤掉全部未读时，不保留空的未读分隔占位。
+            var i = 0
+            let unreadEntry: ChatHistoryEntry = .UnreadEntry(maxReadIndex, presentationData)
+            for entry in entries {
+                if case let .MessageGroupEntry(_, messages, _) = entry {
+                    if !messages.isEmpty && maxReadIndex >= messages[0].0.index {
+                        i += 1
+                        continue
+                    }
                 }
-                break
+                if entry > unreadEntry {
+                    if i != 0 {
+                        entries.insert(unreadEntry, at: i)
+                    }
+                    break
+                }
+                i += 1
             }
-            i += 1
         }
     }
     
@@ -782,10 +850,28 @@ func chatHistoryEntriesForView(
         }
     }
     
-    if let subject = associatedData.subject, case let .customChatContents(customChatContents) = subject, case let .quickReplyMessageInput(_, shortcutType) = customChatContents.kind, case .generic = shortcutType {
-        if !view.isLoading && view.laterId == nil && !view.entries.isEmpty {
-            for i in 0 ..< 2 {
-                let string = i == 1 ? presentationData.strings.Chat_QuickReply_ServiceHeader1 : presentationData.strings.Chat_QuickReply_ServiceHeader2
+    if let subject = associatedData.subject, case let .customChatContents(customChatContents) = subject {
+        var serviceHeaders: [String] = []
+        switch customChatContents.kind {
+        case let .quickReplyMessageInput(_, shortcutType):
+            if case .generic = shortcutType {
+                serviceHeaders = [
+                    presentationData.strings.Chat_QuickReply_ServiceHeader1,
+                    presentationData.strings.Chat_QuickReply_ServiceHeader2
+                ]
+            }
+        case .welcomeMessages:
+            serviceHeaders = [
+                presentationData.strings.WelcomeMessages_ServiceHeader1,
+                presentationData.strings.WelcomeMessages_ServiceHeader2
+            ]
+        case .businessLinkSetup, .hashTagSearch:
+            break
+        }
+
+        if !serviceHeaders.isEmpty && !view.isLoading && view.laterId == nil && !view.entries.isEmpty {
+            let peerId = view.entries[0].message.id.peerId
+            for (i, string) in serviceHeaders.reversed().enumerated() {
                 let formattedString = parseMarkdownIntoAttributedString(
                     string,
                     attributes: MarkdownAttributes(
@@ -812,7 +898,7 @@ func chatHistoryEntriesForView(
                 let message = Message(
                     stableId: UInt32.max - 1001 - UInt32(i),
                     stableVersion: 0,
-                    id: MessageId(peerId: context.account.peerId, namespace: Namespaces.Message.Local, id: Int32.max - 100 - Int32(i)),
+                    id: MessageId(peerId: peerId, namespace: Namespaces.Message.Local, id: Int32.max - 100 - Int32(i)),
                     globallyUniqueId: nil,
                     groupingKey: nil,
                     groupInfo: nil,

@@ -12,15 +12,19 @@ import ItemListPeerItem
 import DeviceAccess
 import TelegramStringFormatting
 import PeerNameColorItem
+import WalletContext
+// MARK: NAGRAM
+import NagramSettings
 
+// MARK: NAGRAM — nagram 为独立设置分组，排在「我的资料」之后
 enum SettingsSection: Int, CaseIterable {
     case edit
     case phone
     case accounts
     case myProfile
+    case nagram
+    case wallet
     case proxy
-    case swiftgram
-    case swiftgramPro
     case apps
     case shortcuts
     case advanced
@@ -29,7 +33,7 @@ enum SettingsSection: Int, CaseIterable {
     case support
 }
 
-func settingsItems(showProfileId: Bool, data: PeerInfoScreenData?, context: AccountContext, presentationData: PresentationData, interaction: PeerInfoInteraction, isExpanded: Bool) -> [(AnyHashable, [PeerInfoScreenItem])] {
+func settingsItems(data: PeerInfoScreenData?, context: AccountContext, presentationData: PresentationData, interaction: PeerInfoInteraction, isExpanded: Bool, nagramShowCallsTab: Bool) -> [(AnyHashable, [PeerInfoScreenItem])] {
     guard let data = data else {
         return []
     }
@@ -79,28 +83,6 @@ func settingsItems(showProfileId: Bool, data: PeerInfoScreenData?, context: Acco
         items[.edit]!.append(PeerInfoScreenActionItem(id: 3, text: presentationData.strings.Settings_SetUsername, icon: UIImage(bundleImageName: "Settings/SetUsername"), action: {
             interaction.openSettings(.username)
         }))
-    }
-    
-    // MARK: Swiftgram
-    if showProfileId {
-        var idText = ""
-        
-        if let peer = data.peer {
-            idText = String(peer.id.id._internalGetInt64Value())
-        }
-        
-        items[.edit]!.append(
-            PeerInfoScreenActionItem(
-                id: 100,
-                text: "ID: \(idText)",
-                color: .accent,
-                action: {
-                    UIPasteboard.general.string = idText
-                    
-                    interaction.notifyTextCopied()
-                }
-            )
-        )
     }
     
     if let settings = data.globalSettings {
@@ -166,18 +148,39 @@ func settingsItems(showProfileId: Bool, data: PeerInfoScreenData?, context: Acco
                 }))
             }
             
-//            items[.accounts]!.append(PeerInfoScreenActionItem(id: 100, text: presentationData.strings.Settings_AddAccount, icon: PresentationResourcesItemList.plusIconImage(presentationData.theme), action: {
-//                interaction.openSettings(.addAccount)
-//            }))
+            items[.accounts]!.append(PeerInfoScreenActionItem(id: 100, text: presentationData.strings.Settings_AddAccount, icon: PresentationResourcesItemList.plusIconImage(presentationData.theme), action: {
+                interaction.openSettings(.addAccount)
+            }))
         }
-        // MARK: Swiftgram
-        items[.accounts]!.append(PeerInfoScreenActionItem(id: 1000, text: presentationData.strings.Settings_AddAccount, icon: PresentationResourcesItemList.plusIconImage(presentationData.theme), action: {
-            interaction.openSettings(.addAccount)
-        }))
         
         items[.myProfile]!.append(PeerInfoScreenDisclosureItem(id: 0, text: presentationData.strings.Settings_MyProfile, icon: PresentationResourcesSettings.myProfile, action: {
             interaction.openSettings(.profile)
         }))
+    }
+
+    // MARK: NAGRAM
+    if let settings = data.globalSettings {
+        if WalletConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 }).isAvailable {
+            let balanceText: NSAttributedString
+            if let balance = settings.walletBalance, balance > 10_000_000 {
+                var formattedLabel = formatTonAmountText(balance, dateTimeFormat: presentationData.dateTimeFormat)
+                if let decimalRange = formattedLabel.range(of: presentationData.dateTimeFormat.decimalSeparator) {
+                    let fractionalDigitsCount = formattedLabel[decimalRange.upperBound...].count
+                    formattedLabel += String(repeating: "0", count: max(0, 2 - fractionalDigitsCount))
+                } else {
+                    formattedLabel += presentationData.dateTimeFormat.decimalSeparator + "00"
+                }
+                let smallLabelFont = Font.regular(floor(presentationData.listsFontSize.itemListBaseFontSize / 17.0 * 13.0))
+                let labelFont = Font.regular(presentationData.listsFontSize.itemListBaseFontSize)
+                let labelColor = presentationData.theme.list.itemSecondaryTextColor
+                balanceText = tonAmountAttributedString(formattedLabel, integralFont: labelFont, fractionalFont: smallLabelFont, color: labelColor, decimalSeparator: presentationData.dateTimeFormat.decimalSeparator)
+            } else {
+                balanceText = NSAttributedString()
+            }
+            items[.wallet]!.append(PeerInfoScreenDisclosureItem(id: 0, label: .attributedText(balanceText), additionalBadgeLabel: presentationData.strings.Settings_New, text: presentationData.strings.Settings_Money, icon: PresentationResourcesSettings.money, action: {
+                interaction.openSettings(.wallet)
+            }))
+        }
         
         if !settings.proxySettings.servers.isEmpty {
             let proxyType: String
@@ -185,6 +188,8 @@ func settingsItems(showProfileId: Bool, data: PeerInfoScreenData?, context: Acco
                 switch activeServer.connection {
                 case .mtp:
                     proxyType = presentationData.strings.SocksProxySetup_ProxyTelegram
+                case .web:
+                    proxyType = presentationData.strings.SocksProxySetup_ProxyWeb
                 case .socks5:
                     proxyType = presentationData.strings.SocksProxySetup_ProxySocks5
                 }
@@ -197,17 +202,6 @@ func settingsItems(showProfileId: Bool, data: PeerInfoScreenData?, context: Acco
         }
     }
     
-    let sgWebSettings = context.currentAppConfiguration.with({ $0 }).sgWebSettings
-
-    // WyGram customization lives in one settings page; updates stay one tap away.
-    items[.swiftgram]!.append(PeerInfoScreenDisclosureItem(id: 1, label: .none, text: "WyGram", icon: PresentationResourcesSettings.swiftgram, action: {
-        interaction.openSettings(.swiftgram)
-    }))
-
-    items[.swiftgram]!.append(PeerInfoScreenDisclosureItem(id: 3, label: .none, text: presentationData.strings.baseLanguageCode.hasPrefix("zh") ? "WyGram 在线更新" : "WyGram Updates", icon: PresentationResourcesSettings.swiftgram, action: {
-        interaction.openSettings(.wygramAppUpdate)
-    }))
-
     var appIndex = 1000
     if let settings = data.globalSettings {
         for bot in settings.bots {
@@ -238,9 +232,21 @@ func settingsItems(showProfileId: Bool, data: PeerInfoScreenData?, context: Acco
     items[.shortcuts]!.append(PeerInfoScreenDisclosureItem(id: 1, text: presentationData.strings.Settings_SavedMessages, icon: PresentationResourcesSettings.savedMessages, action: {
         interaction.openSettings(.savedMessages)
     }))
-    items[.shortcuts]!.append(PeerInfoScreenDisclosureItem(id: 2, text: presentationData.strings.CallSettings_RecentCalls, icon: PresentationResourcesSettings.recentCalls, action: {
-        interaction.openSettings(.recentCalls)
-    }))
+    // MARK: NAGRAM — 联系人 / 通话记录入口只在对应 tab 不在底栏时显示
+    let nagramBottomBarSettings = NagramSettings.shared.bottomBarSettings
+    let nagramVisibleTabs = nagramBottomBarSettings.isBottomBarVisible ? nagramBottomBarSettings.visibleNavigationItems : []
+    if !(nagramShowCallsTab && nagramVisibleTabs.contains(.calls)) {
+        items[.shortcuts]!.append(PeerInfoScreenDisclosureItem(id: 2, text: presentationData.strings.CallSettings_RecentCalls, icon: PresentationResourcesSettings.recentCalls, action: {
+            interaction.openSettings(.recentCalls)
+        }))
+    }
+    if !nagramVisibleTabs.contains(.contacts) {
+        // Contacts live here rather than in the tab bar, which News took; so does its tab's "!" for contacts access.
+        let contactsWarning = data.globalSettings?.contactsWarning ?? false
+        items[.shortcuts]!.append(PeerInfoScreenDisclosureItem(id: 21, label: contactsWarning ? .badge("!", presentationData.theme.list.itemDestructiveColor) : .none, text: presentationData.strings.Contacts_Title, icon: PresentationResourcesSettings.contacts, action: {
+            interaction.openSettings(.contacts)
+        }))
+    }
     
     let devicesLabel: String
     if let settings = data.globalSettings, let otherSessionsCount = settings.otherSessionsCount {
@@ -259,14 +265,24 @@ func settingsItems(showProfileId: Bool, data: PeerInfoScreenData?, context: Acco
     items[.shortcuts]!.append(PeerInfoScreenDisclosureItem(id: 4, text: presentationData.strings.Settings_ChatFolders, icon: PresentationResourcesSettings.chatFolders, action: {
         interaction.openSettings(.chatFolders)
     }))
-    
+
+    // MARK: NAGRAM — 增强设置入口；长按可在隐藏底栏时进入 Debug Settings。
+    items[.nagram]!.append(PeerInfoScreenDisclosureItem(id: 50, text: "WyGram", icon: PresentationResourcesSettings.wygram, longPressAction: {
+        interaction.openSettings(.nagramDebug)
+    }, action: {
+        interaction.openSettings(.nagram)
+    }))
+    items[.nagram]!.append(PeerInfoScreenDisclosureItem(id: 51, text: presentationData.strings.baseLanguageCode.hasPrefix("zh") ? "WyGram 在线更新" : "WyGram Updates", icon: PresentationResourcesSettings.wygram, action: {
+        interaction.openSettings(.wygramUpdate)
+    }))
+
     let notificationsWarning: Bool
     if let settings = data.globalSettings {
         notificationsWarning = shouldDisplayNotificationsPermissionWarning(status: settings.notificationAuthorizationStatus, suppressed:  settings.notificationWarningSuppressed)
     } else {
         notificationsWarning = false
     }
-    items[.advanced]!.append(PeerInfoScreenDisclosureItem(id: 0, label: notificationsWarning ? .badge("!", presentationData.theme.list.itemDestructiveColor) : .none, text: presentationData.strings.Settings_NotificationsAndSounds, icon: PresentationResourcesSettings.notifications, action: {
+    items[.advanced]!.append(PeerInfoScreenDisclosureItem(id: 0, label: notificationsWarning ? .badge("!", presentationData.theme.list.itemDestructiveColor) : .none, text: presentationData.strings.Settings_NotificationsAndSounds, icon: PresentationResourcesSettings.notifications, labelAccessibilityText: notificationsWarning ? presentationData.strings.VoiceOver_TabBar_AttentionRequired : nil, action: {
         interaction.openSettings(.notificationsAndSounds)
     }))
     items[.advanced]!.append(PeerInfoScreenDisclosureItem(id: 1, text: presentationData.strings.Settings_PrivacySettings, icon: PresentationResourcesSettings.security, action: {
@@ -324,7 +340,7 @@ func settingsItems(showProfileId: Bool, data: PeerInfoScreenData?, context: Acco
             } else {
                 balanceText = NSAttributedString()
             }
-            items[.payment]!.append(PeerInfoScreenDisclosureItem(id: 103, label: .attributedText(balanceText), text: presentationData.strings.Settings_MyTon, icon: PresentationResourcesSettings.ton, action: {
+            items[.payment]!.append(PeerInfoScreenDisclosureItem(id: 103, label: .attributedText(balanceText), text: presentationData.strings.Settings_MyTon, icon: PresentationResourcesSettings.gramEarnings, action: {
                 interaction.openSettings(.ton)
             }))
         }
@@ -335,8 +351,8 @@ func settingsItems(showProfileId: Bool, data: PeerInfoScreenData?, context: Acco
         }))
     }
     if let starsState = data.starsState {
-        if (!isPremiumDisabled || starsState.balance > StarsAmount.zero) && sgWebSettings.global.canGrant {
-            items[.payment]!.append(PeerInfoScreenDisclosureItem(id: 105, label: .text(""), text: "Telegram Gifts", icon: PresentationResourcesSettings.premiumGift, action: {
+        if !isPremiumDisabled || starsState.balance > StarsAmount.zero {
+            items[.payment]!.append(PeerInfoScreenDisclosureItem(id: 105, label: .text(""), text: presentationData.strings.Settings_SendGift, icon: PresentationResourcesSettings.premiumGift, action: {
                 interaction.openSettings(.premiumGift)
             }))
         }
@@ -365,6 +381,19 @@ func settingsItems(showProfileId: Bool, data: PeerInfoScreenData?, context: Acco
         interaction.openSettings(.tips)
     }))
     
+    // MARK: NAGRAM — 去掉用户在「自定义设置页项目」里关闭的条目。
+    let nagramHiddenItems = NagramSettings.shared.hiddenSettingsPageItems
+    if !nagramHiddenItems.isEmpty {
+        for section in SettingsSection.allCases {
+            items[section] = items[section]?.filter { item in
+                guard let pageItem = nagramSettingsPageItem(section: section, id: item.id) else {
+                    return true
+                }
+                return !nagramHiddenItems.contains(pageItem)
+            }
+        }
+    }
+    
     var result: [(AnyHashable, [PeerInfoScreenItem])] = []
     for section in SettingsSection.allCases {
         if let sectionItems = items[section], !sectionItems.isEmpty {
@@ -372,6 +401,85 @@ func settingsItems(showProfileId: Bool, data: PeerInfoScreenData?, context: Acco
         }
     }
     return result
+}
+
+// MARK: NAGRAM — 设置页条目到可隐藏项的对应关系，id 与上面 settingsItems 中各条目一致。
+private func nagramSettingsPageItem(section: SettingsSection, id: AnyHashable) -> NagramSettingsPageItem? {
+    switch section {
+    case .phone:
+        return .suggestions
+    case .accounts:
+        return (id.base as? Int) == 100 ? .addAccount : .accounts
+    case .apps:
+        return .miniApps
+    case .wallet:
+        return .wallet
+    case .proxy:
+        return .proxy
+    case .myProfile:
+        return .myProfile
+    case .nagram:
+        return nil
+    default:
+        break
+    }
+    guard let id = id.base as? Int else {
+        return nil
+    }
+    switch (section, id) {
+    case (.edit, 0):
+        return .emojiStatus
+    case (.edit, 1):
+        return .profileColor
+    case (.edit, 2):
+        return .setAvatar
+    case (.edit, 3):
+        return .setUsername
+    case (.shortcuts, 1):
+        return .savedMessages
+    case (.shortcuts, 2):
+        return .recentCalls
+    case (.shortcuts, 21):
+        return .contacts
+    case (.shortcuts, 3):
+        return .devices
+    case (.shortcuts, 4):
+        return .chatFolders
+    case (.advanced, 0):
+        return .notifications
+    case (.advanced, 1):
+        return .privacy
+    case (.advanced, 2):
+        return .dataAndStorage
+    case (.advanced, 3):
+        return .appearance
+    case (.advanced, 6):
+        return .powerSaving
+    case (.advanced, 4):
+        return .language
+    case (.payment, 100):
+        return .premium
+    case (.payment, 102):
+        return .stars
+    case (.payment, 103):
+        return .ton
+    case (.payment, 104):
+        return .business
+    case (.payment, 105):
+        return .sendGift
+    case (.extra, 0):
+        return .passport
+    case (.extra, 1):
+        return .appleWatch
+    case (.support, 0):
+        return .support
+    case (.support, 1):
+        return .faq
+    case (.support, 2):
+        return .tips
+    default:
+        return nil
+    }
 }
 
 func settingsEditingItems(data: PeerInfoScreenData?, state: PeerInfoState, context: AccountContext, presentationData: PresentationData, interaction: PeerInfoInteraction, isMyProfile: Bool) -> [(AnyHashable, [PeerInfoScreenItem])] {
@@ -483,7 +591,9 @@ func settingsEditingItems(data: PeerInfoScreenData?, state: PeerInfoState, conte
     }
     
     if case let .user(user) = data.peer {
-        items[.info]!.append(PeerInfoScreenDisclosureItem(id: ItemPhoneNumber, label: .text(user.phone.flatMap({ formatPhoneNumber(context: context, number: $0) }) ?? ""), text: presentationData.strings.Settings_PhoneNumber, icon: PresentationResourcesSettings.recentCalls, action: {
+        // MARK: NAGRAM
+        let phoneNumberLabel = NagramSettings.shared.hidePhoneInSettings ? "" : (user.phone.flatMap({ formatPhoneNumber(context: context, number: $0) }) ?? "")
+        items[.info]!.append(PeerInfoScreenDisclosureItem(id: ItemPhoneNumber, label: .text(phoneNumberLabel), text: presentationData.strings.Settings_PhoneNumber, icon: PresentationResourcesSettings.recentCalls, action: {
             interaction.openSettings(.phoneNumber)
         }))
     }

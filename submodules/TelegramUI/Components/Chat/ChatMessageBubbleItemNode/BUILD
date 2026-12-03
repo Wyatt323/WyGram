@@ -1,25 +1,15 @@
 load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library")
 
-sgdeps = [
-    "//Swiftgram/SGStrings:SGStrings",
-    "//Swiftgram/SGSimpleSettings:SGSimpleSettings",
-    "//submodules/TranslateUI:TranslateUI"
-]
-
-sgsrc = [
-    "//Swiftgram/SGDoubleTapMessageAction:SGDoubleTapMessageAction"
-]
-
 swift_library(
     name = "ChatMessageBubbleItemNode",
     module_name = "ChatMessageBubbleItemNode",
-    srcs = sgsrc + glob([
+    srcs = glob([
         "Sources/**/*.swift",
     ]),
     copts = [
         "-warnings-as-errors",
     ],
-    deps = sgdeps + [
+    deps = [
         "//submodules/AsyncDisplayKit",
         "//submodules/Display",
         "//submodules/SSignalKit/SwiftSignalKit",
@@ -89,6 +79,7 @@ swift_library(
         "//submodules/TelegramUI/Components/Chat/ChatMessageRestrictedBubbleContentNode",
         "//submodules/TelegramUI/Components/Chat/ChatMessageStoryMentionContentNode",
         "//submodules/TelegramUI/Components/Chat/ChatMessageUnsupportedBubbleContentNode",
+        "//submodules/TelegramUI/Components/Chat/ChatMessageWidgetBubbleContentNode",
         "//submodules/TelegramUI/Components/Chat/ChatMessageWallpaperBubbleContentNode",
         "//submodules/TelegramUI/Components/Chat/ChatMessageGiftBubbleContentNode",
         "//submodules/TelegramUI/Components/Chat/ChatMessageGiftOfferBubbleContentNode",
@@ -96,18 +87,21 @@ swift_library(
         "//submodules/TelegramUI/Components/Chat/ChatMessageGiveawayBubbleContentNode",
         "//submodules/TelegramUI/Components/Chat/ChatMessageJoinedChannelBubbleContentNode",
         "//submodules/TelegramUI/Components/Chat/ChatMessageFactCheckBubbleContentNode",
+        "//submodules/TelegramUI/Components/Chat/ChatMessageTransferBubbleContentNode",
         "//submodules/TelegramUI/Components/Chat/ChatMessageUnlockMediaNode",
         "//submodules/TelegramUI/Components/Chat/ChatMessageStarsMediaInfoNode",
         "//submodules/UIKitRuntimeUtils",
         "//submodules/TelegramUI/Components/Chat/ChatMessageTransitionNode",
         "//submodules/AnimatedStickerNode",
         "//submodules/TelegramAnimatedStickerNode",
-        "//submodules/TelegramUI/Components/LottieMetal",
         "//submodules/TelegramStringFormatting",
         "//submodules/AvatarNode",
         "//submodules/TelegramUI/Components/Chat/ChatMessageSuggestedPostInfoNode",
         "//submodules/TelegramUI/Components/PremiumAlertController",
         "//submodules/TelegramUI/Components/Chat/ChatMessageRichDataBubbleContentNode",
+        # MARK: NAGRAM
+        "//Nagram/Settings:NagramSettings",
+        "//Nagram/Translate:NagramTranslate", # MARK: NAGRAM
     ],
     visibility = [
         "//visibility:public",

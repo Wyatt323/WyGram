@@ -1,4 +1,6 @@
 
+load("@rules_cc//cc:objc_library.bzl", "objc_library")
+
 objc_library(
     name = "ShareItemsImpl",
     enable_modules = True,
@@ -17,6 +19,8 @@ objc_library(
         "//submodules/MtProtoKit:MtProtoKit",
         "//submodules/PhoneNumberFormat:PhoneNumberFormat",
         "//submodules/MimeTypes:MimeTypes",
+        "//submodules/LegacyComponents:LegacyComponents",
+        "//submodules/MozjpegBinding:MozjpegBinding",
     ],
     sdk_frameworks = [
         "Foundation",

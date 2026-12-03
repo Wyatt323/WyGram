@@ -151,17 +151,24 @@ public final class AsyncListComponent: Component {
         }
         
         public func next() -> VisibleItem? {
-            if self.index >= self.indices.count {
+            // MARK: NAGRAM
+            // The indices are captured from live item nodes, which can be stale relative to
+            // self.view.component when an update re-enters (component.items already shortened,
+            // list transaction not yet applied). Skip out-of-range entries instead of trapping.
+            while self.index < self.indices.count {
+                let index = self.index
+                self.index += 1
+
+                if let component = self.view.component {
+                    let (itemIndex, itemFrame) = self.indices[index]
+                    if itemIndex < 0 || itemIndex >= component.items.count {
+                        continue
+                    }
+                    return VisibleItem(item: component.items[itemIndex], frame: itemFrame)
+                }
+
                 return nil
             }
-            let index = self.index
-            self.index += 1
-            
-            if let component = self.view.component {
-                let (itemIndex, itemFrame) = self.indices[index]
-                return VisibleItem(item: component.items[itemIndex], frame: itemFrame)
-            }
-            
             return nil
         }
     }
@@ -279,6 +286,10 @@ public final class AsyncListComponent: Component {
     }
     
     private final class ListItemImpl: ListViewItem {
+        var neighborDescriptor: AnyEquatable {
+            return AnyEquatable.noNeighborInfluence
+        }
+
         weak var parentView: AsyncListComponent.View?
         let contents: AnyComponentWithIdentity<Empty>
         let direction: Direction
@@ -295,8 +306,7 @@ public final class AsyncListComponent: Component {
             async: @escaping (@escaping () -> Void) -> Void,
             params: ListViewItemLayoutParams,
             synchronousLoads: Bool,
-            previousItem: ListViewItem?,
-            nextItem: ListViewItem?,
+            neighbors: ListViewItemNeighbors,
             completion: @escaping (ListViewItemNode, @escaping () -> (Signal<Void, NoError>?, (ListViewItemApply) -> Void)) -> Void
         ) {
             async {
@@ -326,7 +336,7 @@ public final class AsyncListComponent: Component {
             }
         }
         
-        public func updateNode(async: @escaping (@escaping () -> Void) -> Void, node: @escaping () -> ListViewItemNode, params: ListViewItemLayoutParams, previousItem: ListViewItem?, nextItem: ListViewItem?, animation: ListViewItemUpdateAnimation, completion: @escaping (ListViewItemNodeLayout, @escaping (ListViewItemApply) -> Void) -> Void) {
+        public func updateNode(async: @escaping (@escaping () -> Void) -> Void, node: @escaping () -> ListViewItemNode, params: ListViewItemLayoutParams, neighbors: ListViewItemNeighbors, animation: ListViewItemUpdateAnimation, completion: @escaping (ListViewItemNodeLayout, @escaping (ListViewItemApply) -> Void) -> Void) {
             Queue.mainQueue().async {
                 assert(node() is ListItemNodeImpl)
                 if let nodeValue = node() as? ListItemNodeImpl {

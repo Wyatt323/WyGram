@@ -1,5 +1,3 @@
-import SGStrings
-import SGSettingsUI
 import Foundation
 import UIKit
 import Display
@@ -7,8 +5,12 @@ import AccountContext
 import SwiftSignalKit
 import TelegramCore
 import SettingsUI
+// MARK: NAGRAM — 增强设置页 UI 模块
+import NagramSettingsUI
+import WyGramUI
 import PeerInfoStoryGridScreen
 import CallListUI
+import ContactListUI
 import PassportUI
 import AccountUtils
 import OverlayStatusController
@@ -17,6 +19,8 @@ import TelegramPresentationData
 import PresentationDataUtils
 import PasswordSetupUI
 import InstantPageCache
+import WalletContext
+import UndoUI
 
 extension PeerInfoScreenNode {
     func openSettings(section: PeerInfoSettingsSection) {
@@ -30,6 +34,10 @@ extension PeerInfoScreenNode {
             } else {
                 var updatedControllers = navigationController.viewControllers
                 for controller in navigationController.viewControllers.reversed() {
+                    // MARK: NAGRAM — preserve standalone settings page when the settings tab is hidden, so interactive pop returns to it.
+                    if strongSelf.isSettings && controller === strongSelf.controller {
+                        break
+                    }
                     if controller !== strongSelf && !(controller is TabBarController) {
                         updatedControllers.removeLast()
                     } else {
@@ -40,22 +48,21 @@ extension PeerInfoScreenNode {
                 
                 var animated = true
                 if let validLayout = strongSelf.validLayout?.0, case .regular = validLayout.metrics.widthClass {
-                    animated = false
+                    switch c.navigationPresentation {
+                    case .default, .master:
+                        animated = false
+                    case .modal, .flatModal, .standaloneModal, .standaloneFlatModal, .modalInLargeLayout, .modalInCompactLayout:
+                        break
+                    }
                 }
                 navigationController.setViewControllers(updatedControllers, animated: animated)
             }
         }
         switch section {
-        case .wygramAppUpdate:
-            self.controller?.push(wygramAppUpdateController(context: self.context))
-        case .wygramPushStatus:
-            self.controller?.push(wygramPushStatusController(context: self.context))
-        case .swiftgram, .swiftgramPro:
-            self.controller?.push(sgSettingsController(context: self.context))
         case .avatar:
             self.controller?.openAvatarForEditing()
         case .edit:
-            self.headerNode.navigationButtonContainer.performAction?(.edit, nil, nil)
+            self.performNavigationButtonAction?(.edit, nil, nil)
         case .proxy:
             self.controller?.push(proxySettingsController(context: self.context))
         case .profile:
@@ -79,11 +86,13 @@ extension PeerInfoScreenNode {
                     return
                 }
                 if let controller = self.controller, let navigationController = controller.navigationController as? NavigationController {
-                    self.context.sharedContext.navigateToChatController(NavigateToChatControllerParams(navigationController: navigationController, context: self.context, chatLocation: .peer(peer)))
+                    self.context.sharedContext.navigateToChatController(NavigateToChatControllerParams(navigationController: navigationController, context: self.context, chatLocation: .peer(peer), keepStack: self.nagramChatKeepStack(navigationController: navigationController))) // MARK: NAGRAM
                 }
             })
         case .recentCalls:
             push(CallListController(context: context, mode: .navigation))
+        case .contacts:
+            push(ContactsController(context: context))
         case .devices:
             let _ = (self.activeSessionsContextAndCount.get()
             |> take(1)
@@ -149,6 +158,16 @@ extension PeerInfoScreenNode {
             push(controller)
         case .dataAndStorage:
             push(dataAndStorageController(context: self.context))
+        // MARK: NAGRAM — 增强设置入口
+        case .nagram:
+            push(nagramSettingsController(context: self.context))
+        case .wygramUpdate:
+            push(wygramAppUpdateController(context: self.context))
+        // MARK: NAGRAM — Debug fallback when the bottom tab bar is hidden.
+        case .nagramDebug:
+            if let controller = self.context.sharedContext.makeDebugSettingsController(context: self.context) {
+                push(controller)
+            }
         case .appearance:
             push(themeSettingsController(context: self.context))
         case .language:
@@ -225,51 +244,28 @@ extension PeerInfoScreenNode {
                 guard let strongSelf = self else {
                     return
                 }
-                var maximumAvailableAccounts: Int = maximumSwiftgramNumberOfAccounts
+                // MARK: NAGRAM
+                var maximumAvailableAccounts = maximumNumberOfAccounts
                 if accountAndPeer?.1.isPremium == true && !strongSelf.context.account.testingEnvironment {
-                    maximumAvailableAccounts = maximumSwiftgramNumberOfAccounts
+                    maximumAvailableAccounts = maximumPremiumNumberOfAccounts
                 }
                 var count: Int = 1
                 for (accountContext, peer, _) in accountsAndPeers {
                     if !accountContext.account.testingEnvironment {
                         if peer.isPremium {
-                            maximumAvailableAccounts = maximumSwiftgramNumberOfAccounts
+                            maximumAvailableAccounts = maximumPremiumNumberOfAccounts
                         }
                         count += 1
                     }
                 }
                 
                 if count >= maximumAvailableAccounts {
-                    var replaceImpl: ((ViewController) -> Void)?
-                    let controller = PremiumLimitScreen(context: strongSelf.context, subject: .accounts, count: Int32(count), action: {
-                        let controller = PremiumIntroScreen(context: strongSelf.context, source: .accounts)
-                        replaceImpl?(controller)
-                        return true
-                    })
-                    replaceImpl = { [weak controller] c in
-                        controller?.replace(with: c)
-                    }
-                    if let navigationController = strongSelf.context.sharedContext.mainWindow?.viewController as? NavigationController {
-                        navigationController.pushViewController(controller)
-                    }
+                    // MARK: NAGRAM — Both account limits are 10, so Premium cannot raise this limit.
+                    strongSelf.controller?.present(textAlertController(context: strongSelf.context, updatedPresentationData: strongSelf.controller?.updatedPresentationData, title: nil, text: strongSelf.presentationData.strings.Premium_MaxAccountsFinalText("\(maximumAvailableAccounts)").string, actions: [
+                        TextAlertAction(type: .defaultAction, title: strongSelf.presentationData.strings.Common_OK, action: {})
+                    ], parseMarkdown: true), in: .window(.root))
                 } else {
-                    // MARK: Swiftgram
-                    if count + 1 > maximumSafeNumberOfAccounts {
-                        let presentationData = strongSelf.context.sharedContext.currentPresentationData.with { $0 }
-                        let alertController = textAlertController(context: strongSelf.context, updatedPresentationData: strongSelf.controller?.updatedPresentationData, title: presentationData.strings.ChatList_DeleteSavedMessagesConfirmationTitle, text: i18n("Auth.AccountBackupReminder", presentationData.strings.baseLanguageCode), actions: [
-                            TextAlertAction(type: .defaultAction, title: presentationData.strings.Common_OK, action: {
-                                strongSelf.context.sharedContext.beginNewAuth(testingEnvironment: strongSelf.context.account.testingEnvironment)
-                            })
-                        ])
-                        if let controller = strongSelf.controller {
-                            controller.present(alertController, in: .window(.root))
-                        } else {
-                            strongSelf.context.sharedContext.beginNewAuth(testingEnvironment: strongSelf.context.account.testingEnvironment)
-                        }
-                    } else {
-                        strongSelf.context.sharedContext.beginNewAuth(testingEnvironment: strongSelf.context.account.testingEnvironment)
-                    }
-                    //
+                    strongSelf.context.sharedContext.beginNewAuth(testingEnvironment: strongSelf.context.account.testingEnvironment)
                 }
             })
         case .logout:
@@ -318,6 +314,12 @@ extension PeerInfoScreenNode {
             if let tonContext = self.controller?.tonContext {
                 push(self.context.sharedContext.makeStarsTransactionsScreen(context: self.context, starsContext: tonContext))
             }
+        case .wallet:
+            guard WalletConfiguration.with(appConfiguration: self.context.currentAppConfiguration.with { $0 }).isAvailable else {
+                self.controller?.present(UndoOverlayController(presentationData: self.presentationData, content: .info(title: nil, text: self.presentationData.strings.Wallet_Unavailable, timeout: nil, customUndoText: nil), action: { _ in return false }), in: .window(.root))
+                return
+            }
+            push(self.context.sharedContext.makeWalletScreen(context: self.context))
         }
     }
 
@@ -364,12 +366,21 @@ extension PeerInfoScreenNode {
         })
     }
     
+    // MARK: NAGRAM — 设置 tab 被隐藏时设置页是推入的独立页面，从它打开聊天要保留导航栈才能返回到它。
+    private func nagramChatKeepStack(navigationController: NavigationController) -> NavigateToChatKeepStack {
+        guard let controller = self.controller else {
+            return .default
+        }
+        return navigationController.viewControllers.contains(where: { $0 === controller }) ? .always : .default
+    }
+    
     private func openTips() {
         let controller = OverlayStatusController(theme: self.presentationData.theme, type: .loading(cancelled: nil))
         self.controller?.present(controller, in: .window(.root))
         
         let context = self.context
         let navigationController = self.controller?.navigationController as? NavigationController
+        let keepStack: NavigateToChatKeepStack = navigationController.flatMap { self.nagramChatKeepStack(navigationController: $0) } ?? .default // MARK: NAGRAM
         self.tipsPeerDisposable.set((self.context.engine.peers.resolvePeerByName(name: self.presentationData.strings.Settings_TipsUsername, referrer: nil)
         |> mapToSignal { result -> Signal<EnginePeer?, NoError> in
             guard case let .result(result) = result else {
@@ -380,7 +391,7 @@ extension PeerInfoScreenNode {
         |> deliverOnMainQueue).startStrict(next: { [weak controller] peer in
             controller?.dismiss()
             if let peer = peer, let navigationController = navigationController {
-                context.sharedContext.navigateToChatController(NavigateToChatControllerParams(navigationController: navigationController, context: context, chatLocation: .peer(peer)))
+                context.sharedContext.navigateToChatController(NavigateToChatControllerParams(navigationController: navigationController, context: context, chatLocation: .peer(peer), keepStack: keepStack)) // MARK: NAGRAM
             }
         }))
     }

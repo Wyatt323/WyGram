@@ -285,6 +285,18 @@ public struct ChatListIndex: Comparable, Hashable {
     public static var pinnedLowerBound: ChatListIndex {
         return ChatListIndex(pinningIndex: UInt16(Int8.max - 1), messageIndex: MessageIndex.absoluteLowerBound())
     }
+
+    // MARK: NAGRAM — Nagram 本地置顶的 pinningIndex 从 64 开始（服务端置顶最多 10 个，Premium），
+    // 不超过 pinnedLowerBound（126），所以最多 62 个。
+    public static let nagramLocalPinningIndexOffset: UInt16 = 64
+    public static let nagramLocalPinnedLimit: UInt16 = UInt16(Int8.max - 1) - nagramLocalPinningIndexOffset
+
+    public var isNagramLocalPin: Bool {
+        guard let pinningIndex = self.pinningIndex else {
+            return false
+        }
+        return pinningIndex >= ChatListIndex.nagramLocalPinningIndexOffset
+    }
     
     public var predecessor: ChatListIndex {
         return ChatListIndex(pinningIndex: self.pinningIndex, messageIndex: self.messageIndex.globalPredecessor())
@@ -761,6 +773,20 @@ public final class Message {
     
     public func withUpdatedTimestamp(_ timestamp: Int32) -> Message {
         return Message(stableId: self.stableId, stableVersion: self.stableVersion, id: self.id, globallyUniqueId: self.globallyUniqueId, groupingKey: self.groupingKey, groupInfo: self.groupInfo, threadId: self.threadId, timestamp: timestamp, flags: self.flags, tags: self.tags, globalTags: self.globalTags, localTags: self.localTags, customTags: self.customTags, forwardInfo: self.forwardInfo, author: self.author, text: self.text, attributes: self.attributes, media: self.media, peers: self.peers, associatedMessages: self.associatedMessages, associatedMessageIds: self.associatedMessageIds, associatedMedia: self.associatedMedia, associatedThreadInfo: self.associatedThreadInfo, associatedStories: self.associatedStories)
+    }
+    
+    /// Whether one of this message's media ids is in a transaction's updated-media set.
+    /// Every view that carries messages uses this to decide whether to re-read them.
+    func referencesAnyMedia(in updatedMedia: [MediaId: Media?]) -> Bool {
+        if updatedMedia.isEmpty {
+            return false
+        }
+        for media in self.media {
+            if let mediaId = media.id, let _ = updatedMedia[mediaId] {
+                return true
+            }
+        }
+        return false
     }
     
     public func withUpdatedMedia(_ media: [Media]) -> Message {

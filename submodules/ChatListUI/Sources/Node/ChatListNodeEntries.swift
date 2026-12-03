@@ -4,9 +4,13 @@ import TelegramCore
 import TelegramPresentationData
 import MergeLists
 import AccountContext
+import NagramSettings
+import NagramSettingsSignal // MARK: NAGRAM
+import NagramStrings // MARK: NAGRAM
 
 enum ChatListNodeEntryId: Hashable {
     case Header
+    case SideListAllThreads
     case Hole(Int64)
     case PeerId(Int64)
     case ThreadId(Int64)
@@ -99,6 +103,9 @@ enum ChatListNodeEntry: Comparable, Identifiable {
         var presentationData: ChatListPresentationData
         var messages: [EngineMessage]
         var readState: EnginePeerReadCounters?
+        var nagramIgnoreUnreadBadge: Bool // MARK: NAGRAM
+        var nagramPeerRemark: String? // MARK: NAGRAM
+        var nagramSuppressActivateInput: Bool // MARK: NAGRAM
         var isRemovedFromTotalUnreadCount: Bool
         var draftState: ChatListItemContent.DraftState?
         var mediaDraftContentType: EngineChatList.MediaDraftContentType?
@@ -129,6 +136,9 @@ enum ChatListNodeEntry: Comparable, Identifiable {
             presentationData: ChatListPresentationData,
             messages: [EngineMessage],
             readState: EnginePeerReadCounters?,
+            nagramIgnoreUnreadBadge: Bool = false, // MARK: NAGRAM
+            nagramPeerRemark: String? = nil, // MARK: NAGRAM
+            nagramSuppressActivateInput: Bool = false, // MARK: NAGRAM
             isRemovedFromTotalUnreadCount: Bool,
             draftState: ChatListItemContent.DraftState?,
             mediaDraftContentType: EngineChatList.MediaDraftContentType?,
@@ -158,6 +168,9 @@ enum ChatListNodeEntry: Comparable, Identifiable {
             self.presentationData = presentationData
             self.messages = messages
             self.readState = readState
+            self.nagramIgnoreUnreadBadge = nagramIgnoreUnreadBadge // MARK: NAGRAM
+            self.nagramPeerRemark = nagramPeerRemark // MARK: NAGRAM
+            self.nagramSuppressActivateInput = nagramSuppressActivateInput // MARK: NAGRAM
             self.isRemovedFromTotalUnreadCount = isRemovedFromTotalUnreadCount
             self.draftState = draftState
             self.mediaDraftContentType = mediaDraftContentType
@@ -184,14 +197,29 @@ enum ChatListNodeEntry: Comparable, Identifiable {
             self.displayAsTopicList = displayAsTopicList
         }
         
+        /// The chat side list's "All Messages" row (`ChatListItemContent.PeerData.isSideListAllThreadsItem`).
+        var isSideListAllThreadsItem: Bool = false
+        
         static func ==(lhs: PeerEntryData, rhs: PeerEntryData) -> Bool {
             if lhs.index != rhs.index {
+                return false
+            }
+            if lhs.isSideListAllThreadsItem != rhs.isSideListAllThreadsItem {
                 return false
             }
             if lhs.presentationData !== rhs.presentationData {
                 return false
             }
             if lhs.readState != rhs.readState {
+                return false
+            }
+            if lhs.nagramIgnoreUnreadBadge != rhs.nagramIgnoreUnreadBadge { // MARK: NAGRAM
+                return false
+            }
+            if lhs.nagramPeerRemark != rhs.nagramPeerRemark { // MARK: NAGRAM
+                return false
+            }
+            if lhs.nagramSuppressActivateInput != rhs.nagramSuppressActivateInput { // MARK: NAGRAM
                 return false
             }
             if lhs.messages.count != rhs.messages.count {
@@ -457,6 +485,9 @@ enum ChatListNodeEntry: Comparable, Identifiable {
         case .HeaderEntry:
             return .Header
         case let .PeerEntry(peerEntry):
+            if peerEntry.isSideListAllThreadsItem {
+                return .SideListAllThreads
+            }
             switch peerEntry.index {
             case let .chatList(index):
                 return .PeerId(index.messageIndex.id.peerId.toInt64())
@@ -604,15 +635,109 @@ struct ChatListContactPeer {
     }
 }
 
-func chatListNodeEntriesForView(view: EngineChatList, state: ChatListNodeState, savedMessagesPeer: EnginePeer?, foundPeers: [(EnginePeer, EnginePeer?)], hideArchivedFolderByDefault: Bool, displayArchiveIntro: Bool, mode: ChatListNodeMode, chatListLocation: ChatListControllerLocation, contacts: [ChatListContactPeer], accountPeerId: EnginePeer.Id, isMainTab: Bool) -> (entries: [ChatListNodeEntry], loading: Bool) {
+// MARK: NAGRAM — 对话列表预览复用聊天内正则过滤规则，仅改展示层消息副本。
+func nagramChatListMessageIsHidden(_ message: EngineMessage, peerId: EnginePeer.Id?, accountPeerId: EnginePeer.Id) -> Bool {
+    let isOutgoing = !message.effectivelyIncoming(accountPeerId)
+    guard let matcher = NagramSettings.shared.regexFilterMatcher(peerId: peerId?.toInt64(), isOutgoing: isOutgoing) else {
+        return false
+    }
+    return matcher.isHidden(text: message._asMessage().nagramRegexFilterText, authorPeerId: message.author?.id.id._internalGetInt64Value())
+}
+
+private func nagramFilteredChatListMessages(_ messages: [EngineMessage], peerId: EnginePeer.Id?, accountPeerId: EnginePeer.Id, presentationData: ChatListPresentationData) -> [EngineMessage] {
+    let incomingMatcher = NagramSettings.shared.regexFilterMatcher(peerId: peerId?.toInt64(), isOutgoing: false)
+    let outgoingMatcher = NagramSettings.shared.regexFilterMatcher(peerId: peerId?.toInt64(), isOutgoing: true)
+    guard incomingMatcher != nil || outgoingMatcher != nil else {
+        return messages
+    }
+    
+    return messages.compactMap { engineMessage -> EngineMessage? in
+        guard let nagramRegexFilterMatcher = engineMessage.effectivelyIncoming(accountPeerId) ? incomingMatcher : outgoingMatcher else {
+            return engineMessage
+        }
+        var message = engineMessage._asMessage()
+        // A rich message's text is in its blocks: it can be hidden, but its text is not rewritten.
+        let isRichMessage = message.text.isEmpty && message.richText != nil
+        switch nagramRegexFilterMatcher.apply(to: message.nagramRegexFilterText, authorPeerId: message.author?.id.id._internalGetInt64Value()) {
+        case .hidden:
+            return nil
+        case .contentHidden:
+            let text = ngI18n("Nagram.RegexFilters.ContentHidden", presentationData.strings.baseLanguageCode)
+            let attributes = message.attributes.filter { !($0 is TextEntitiesMessageAttribute) && !($0 is RichTextMessageAttribute) }
+            message = message.withUpdatedText(text).withUpdatedAttributes(attributes)
+        case let .visible(text, spoilerRanges):
+            if !isRichMessage && (text != message.text || !spoilerRanges.isEmpty) {
+                let attributes = message.attributes.filter { !($0 is TextEntitiesMessageAttribute) }
+                var textEntities: [MessageTextEntity] = []
+                if text == message.text {
+                    for attribute in message.attributes {
+                        if let attribute = attribute as? TextEntitiesMessageAttribute {
+                            textEntities = attribute.entities
+                            break
+                        }
+                    }
+                }
+                for range in spoilerRanges {
+                    textEntities.append(MessageTextEntity(range: range, type: .Spoiler))
+                }
+                let updatedAttributes: [EngineMessage.Attribute]
+                if textEntities.isEmpty {
+                    updatedAttributes = attributes
+                } else {
+                    updatedAttributes = attributes + [TextEntitiesMessageAttribute(entities: textEntities)]
+                }
+                message = message.withUpdatedText(text).withUpdatedAttributes(updatedAttributes)
+            }
+        }
+        return EngineMessage(message)
+    }
+}
+
+// MARK: NAGRAM — 只在当前列表条目已知的未读消息都被 hide 规则过滤时隐藏角标，避免吞掉仍可见的旧未读。
+private func nagramShouldIgnoreRegexFilteredUnreadBadge(messages: [EngineMessage], readState: EnginePeerReadCounters?, peerId: EnginePeer.Id?, accountPeerId: EnginePeer.Id) -> Bool {
+    guard let readState, readState.count > 0 else {
+        return false
+    }
+    guard let nagramRegexFilterMatcher = NagramSettings.shared.regexFilterMatcher(peerId: peerId?.toInt64(), isOutgoing: false) else {
+        return false
+    }
+
+    var hiddenUnreadCount: Int32 = 0
+    for message in messages {
+        if let peerId, message.id.peerId != peerId {
+            continue
+        }
+        guard message.effectivelyIncoming(accountPeerId) else {
+            continue
+        }
+        guard !readState.isIncomingMessageIndexRead(message.index) else {
+            continue
+        }
+        if nagramRegexFilterMatcher.isHidden(text: message._asMessage().nagramRegexFilterText, authorPeerId: message.author?.id.id._internalGetInt64Value()) {
+            hiddenUnreadCount += 1
+        }
+    }
+    return hiddenUnreadCount > 0 && hiddenUnreadCount >= readState.count
+}
+
+func chatListNodeEntriesForView(view: EngineChatList, state: ChatListNodeState, savedMessagesPeer: EnginePeer?, foundPeers: [(EnginePeer, EnginePeer?)], hideArchivedFolderByDefault: Bool, displayArchiveIntro: Bool, archiveGroupItem: EngineChatList.GroupItem?, mode: ChatListNodeMode, chatListLocation: ChatListControllerLocation, contacts: [ChatListContactPeer], accountPeerId: EnginePeer.Id, isMainTab: Bool, showArchiveInFolders: Bool, peerRemarks: [Int64: String]) -> (entries: [ChatListNodeEntry], loading: Bool) { // MARK: NAGRAM
     var groupItems = view.groupItems
-    if isMainTab && state.archiveStoryState != nil && groupItems.isEmpty {
-        groupItems.append(EngineChatList.GroupItem(
+    let hasArchiveGroup = { () -> Bool in
+        return groupItems.contains(where: { $0.id == .archive })
+    }
+    let appendArchiveGroup = { (item: EngineChatList.GroupItem?) in
+        groupItems.append(item ?? EngineChatList.GroupItem(
             id: .archive,
             topMessage: nil,
             items: [],
             unreadCount: 0
         ))
+    }
+    if !isMainTab && showArchiveInFolders && (archiveGroupItem != nil || state.archiveStoryState != nil), case .chatList(.root) = chatListLocation, case .chatList = mode, !hasArchiveGroup() {
+        appendArchiveGroup(archiveGroupItem)
+    }
+    if isMainTab && state.archiveStoryState != nil && groupItems.isEmpty {
+        appendArchiveGroup(nil)
     }
     
     var result: [ChatListNodeEntry] = []
@@ -667,11 +792,28 @@ func chatListNodeEntriesForView(view: EngineChatList, state: ChatListNodeState, 
     
     var hasPinned = false
     
+    // MARK: NAGRAM — 本地置顶的会话在 Postbox 视图里还会以未置顶身份出现一次；
+    // 同一会话也可能同时是服务端置顶。每个会话只保留 pinningIndex 最小的那一条。
+    var nagramPinnedIndexByPeerId: [EnginePeer.Id: UInt16] = [:]
+    for entry in view.items {
+        if case let .chatList(index) = entry.index, let pinningIndex = index.pinningIndex {
+            let entryPeerId = index.messageIndex.id.peerId
+            if let current = nagramPinnedIndexByPeerId[entryPeerId] {
+                nagramPinnedIndexByPeerId[entryPeerId] = min(current, pinningIndex)
+            } else {
+                nagramPinnedIndexByPeerId[entryPeerId] = pinningIndex
+            }
+        }
+    }
+    
     loop: for entry in view.items {
         var peerId: EnginePeer.Id?
         var threadId: Int64?
         var activityItemId: ChatListNodePeerInputActivities.ItemId?
         if case let .chatList(index) = entry.index {
+            if let keptPinningIndex = nagramPinnedIndexByPeerId[index.messageIndex.id.peerId], index.pinningIndex != keptPinningIndex {
+                continue loop
+            }
             peerId = index.messageIndex.id.peerId
             activityItemId = ChatListNodePeerInputActivities.ItemId(peerId: index.messageIndex.id.peerId, threadId: nil)
         } else if case let .forum(_, _, threadIdValue, _, _) = entry.index, case let .forum(peerIdValue) = chatListLocation {
@@ -691,6 +833,20 @@ func chatListNodeEntriesForView(view: EngineChatList, state: ChatListNodeState, 
         if let peerId = peerId, state.pendingClearHistoryPeerIds.contains(ChatListNodeState.ItemId(peerId: peerId, threadId: threadId)) {
             updatedMessages = []
             updatedCombinedReadState = nil
+        }
+        let nagramMessagePeerId: EnginePeer.Id?
+        if let peer = entry.renderedPeer.peer, case .community = peer {
+            nagramMessagePeerId = updatedMessages.last?.id.peerId ?? peerId
+        } else {
+            nagramMessagePeerId = peerId
+        }
+        let nagramIgnoreUnreadBadge = nagramShouldIgnoreRegexFilteredUnreadBadge(messages: updatedMessages, readState: updatedCombinedReadState, peerId: nagramMessagePeerId, accountPeerId: accountPeerId) // MARK: NAGRAM — 聚合会话按来源会话应用过滤规则
+        // MARK: NAGRAM — hide 规则把预览消息全部过滤掉时，条目会退化成"空会话"，
+        // ChatListItem.selected 会走 peerSelected（该路径恒 activateInput=true）导致进入聊天时误弹键盘。
+        var nagramSuppressActivateInput = false
+        if !updatedMessages.isEmpty {
+            updatedMessages = nagramFilteredChatListMessages(updatedMessages, peerId: nagramMessagePeerId, accountPeerId: accountPeerId, presentationData: state.presentationData)
+            nagramSuppressActivateInput = updatedMessages.isEmpty // MARK: NAGRAM
         }
 
         var draftState: ChatListItemContent.DraftState?
@@ -735,6 +891,9 @@ func chatListNodeEntriesForView(view: EngineChatList, state: ChatListNodeState, 
             presentationData: state.presentationData,
             messages: updatedMessages,
             readState: updatedCombinedReadState,
+            nagramIgnoreUnreadBadge: nagramIgnoreUnreadBadge,
+            nagramPeerRemark: threadInfo == nil ? entry.renderedPeer.peer?.nagramPeerRemark(in: peerRemarks) : nil, // MARK: NAGRAM
+            nagramSuppressActivateInput: nagramSuppressActivateInput,
             isRemovedFromTotalUnreadCount: entry.isMuted,
             draftState: draftState,
             mediaDraftContentType: entry.mediaDraftContentType,
@@ -788,16 +947,19 @@ func chatListNodeEntriesForView(view: EngineChatList, state: ChatListNodeState, 
                         peers[chatPeer.id] = chatPeer
                     }
                     
+                    // MARK: NAGRAM — Selecting a peer from search adds it above the other forwarding destinations.
+                    let renderedPeer = EngineRenderedPeer(peerId: peer.0.id, peers: peers, associatedMedia: [:])
                     let messageIndex = EngineMessage.Index(id: EngineMessage.Id(peerId: peer.0.id, namespace: 0, id: 0), timestamp: 1)
                     result.append(.PeerEntry(ChatListNodeEntry.PeerEntryData(
                         index: .chatList(EngineChatList.Item.Index.ChatList(pinningIndex: foundPinningIndex, messageIndex: messageIndex)),
                         presentationData: state.presentationData,
                         messages: [],
                         readState: nil,
+                        nagramPeerRemark: renderedPeer.peer?.nagramPeerRemark(in: peerRemarks),
                         isRemovedFromTotalUnreadCount: false,
                         draftState: nil,
                         mediaDraftContentType: nil,
-                        peer: EngineRenderedPeer(peerId: peer.0.id, peers: peers, associatedMedia: [:]),
+                        peer: renderedPeer,
                         threadInfo: nil,
                         presence: nil,
                         hasUnseenMentions: false,
@@ -863,6 +1025,8 @@ func chatListNodeEntriesForView(view: EngineChatList, state: ChatListNodeState, 
                     
                     let promoInfo: ChatListNodeEntryPromoInfo
                     switch item.promoInfo.content {
+                    case .proxy where NagramSettings.shared.hideSponsoredMessages: // MARK: NAGRAM — 已缓存的代理赞助频道入口也要隐藏。
+                        continue
                     case .proxy:
                         promoInfo = .proxy
                     case let .psa(type, message):
@@ -872,6 +1036,8 @@ func chatListNodeEntriesForView(view: EngineChatList, state: ChatListNodeState, 
                     
                     let peerId = index.messageIndex.id.peerId
                     let isSelected = state.selectedPeerIds.contains(peerId)
+                    let nagramIgnoreUnreadBadge = nagramShouldIgnoreRegexFilteredUnreadBadge(messages: item.item.messages, readState: item.item.readCounters, peerId: peerId, accountPeerId: accountPeerId)
+                    let nagramFilteredMessages = nagramFilteredChatListMessages(item.item.messages, peerId: peerId, accountPeerId: accountPeerId, presentationData: state.presentationData) // MARK: NAGRAM
                     
                     var threadId: Int64 = 0
                     switch item.item.index {
@@ -883,8 +1049,11 @@ func chatListNodeEntriesForView(view: EngineChatList, state: ChatListNodeState, 
                     result.append(.PeerEntry(ChatListNodeEntry.PeerEntryData(
                         index: .chatList(EngineChatList.Item.Index.ChatList(pinningIndex: pinningIndex, messageIndex: index.messageIndex)),
                         presentationData: state.presentationData,
-                        messages: item.item.messages,
+                        messages: nagramFilteredMessages,
                         readState: item.item.readCounters,
+                        nagramIgnoreUnreadBadge: nagramIgnoreUnreadBadge,
+                        nagramPeerRemark: item.item.renderedPeer.peer?.nagramPeerRemark(in: peerRemarks), // MARK: NAGRAM
+                        nagramSuppressActivateInput: !item.item.messages.isEmpty && nagramFilteredMessages.isEmpty, // MARK: NAGRAM
                         isRemovedFromTotalUnreadCount: item.item.isMuted,
                         draftState: draftState,
                         mediaDraftContentType: item.item.mediaDraftContentType,
@@ -994,4 +1163,39 @@ func chatListNodeEntriesForView(view: EngineChatList, state: ChatListNodeState, 
         return ([.HeaderEntry], true)
     }
     return (result, view.isLoading)
+}
+
+/// The chat side list's "All Messages" row for a Saved Messages list: the parent's own chat, previewing the latest
+/// message of any of its sub-chats, placed first (just below the header entry).
+func chatListSideListAllThreadsEntry(entries: [ChatListNodeEntry], parentPeer: EngineRenderedPeer) -> ChatListNodeEntry? {
+    var latest: ChatListNodeEntry.PeerEntryData?
+    for entry in entries {
+        guard case let .PeerEntry(peerEntry) = entry, let message = peerEntry.messages.last else {
+            continue
+        }
+        if let current = latest, let currentMessage = current.messages.last, currentMessage.index >= message.index {
+            continue
+        }
+        latest = peerEntry
+    }
+    guard var data = latest else {
+        return nil
+    }
+    data.index = .chatList(EngineChatList.Item.Index.ChatList.absoluteUpperBound.predecessor)
+    data.nagramPeerRemark = nil // MARK: NAGRAM — “All Messages” has its own title.
+    data.peer = parentPeer
+    data.avatarPeer = nil
+    data.readState = nil
+    data.hasUnseenMentions = false
+    data.hasUnseenReactions = false
+    data.hasUnseenPollVotes = false
+    data.draftState = nil
+    data.mediaDraftContentType = nil
+    data.inputActivities = nil
+    data.editing = false
+    data.hasActiveRevealControls = false
+    data.selected = false
+    data.storyState = nil
+    data.isSideListAllThreadsItem = true
+    return .PeerEntry(data)
 }

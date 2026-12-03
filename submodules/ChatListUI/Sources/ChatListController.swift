@@ -1,6 +1,3 @@
-// MARK: Swiftgram
-import SGSimpleSettings
-
 import Foundation
 import UIKit
 import Postbox
@@ -13,6 +10,9 @@ import TelegramUIPreferences
 import TelegramBaseController
 import OverlayStatusController
 import AccountContext
+import NagramSettingsSignal
+import NagramSettings
+import NagramSettingsUI // MARK: NAGRAM
 import AlertUI
 import PresentationDataUtils
 import UndoUI
@@ -45,6 +45,8 @@ import ChatTitleView
 import PeerInfoUI
 import ComponentDisplayAdapters
 import ChatListHeaderComponent
+import StoryPeerListComponent // MARK: NAGRAM — 长按首页标题时读取动态栏绘制的标题位置
+import NavigationBarComponent
 import ChatListTitleView
 import InviteLinksUI
 import ChatFolderLinkPreviewScreen
@@ -55,6 +57,7 @@ import BirthdayPickerScreen
 import OldChannelsController
 import TextFormat
 import AvatarUploadToastScreen
+import AvatarNode
 import AdsInfoScreen
 import AdsReportScreen
 import SearchBarNode
@@ -96,6 +99,14 @@ private final class ContextControllerContentSourceImpl: ContextControllerContent
 }
 
 public class ChatListControllerImpl: TelegramBaseController, ChatListController {
+    // MARK: NAGRAM
+    public var settingsContextAction: ((UIView, ContextGesture) -> Void)?
+
+    /// iPhone Duo: this screen lays out its own side column, back button included.
+    override public var placesNavigationButtonInSideColumn: Bool {
+        return false
+    }
+    
     private var validLayout: ContainerViewLayout?
     
     public let context: AccountContext
@@ -107,11 +118,30 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
     
     public let location: ChatListControllerLocation
     public let previewing: Bool
+    private var sourceChatListFilter: Int32? // MARK: NAGRAM — 进入 forum 子列表时保留来源分组。
     
     let openMessageFromSearchDisposable: MetaDisposable = MetaDisposable()
     
+    /// The chat list draws its own header (no Display bar); it takes part in navigation transitions itself. During a search too:
+    /// `displayNavigationBar` doubles as the search flag here, so it is not consulted.
+    override public var navigationBarTransitionSource: NavigationBarTransitionSource? {
+        guard self.isNodeLoaded else {
+            return nil
+        }
+        return self.chatListDisplayNode.navigationBarView.view as? ChatListNavigationBar.View
+    }
+
     private var chatListDisplayNode: ChatListControllerNode {
         return super.displayNode as! ChatListControllerNode
+    }
+    
+    // MARK: NAGRAM - The in-app picture-in-picture keeps clear of the header's panels (folder tabs, banners, the
+    // player). Without them the header is the title row, which the overlay's own top inset already covers.
+    override public var nagramOverlayBarInsets: NagramOverlayBarInsets {
+        guard self.isNodeLoaded, let navigationBarView = self.chatListDisplayNode.navigationBarView.view as? ChatListNavigationBar.View, navigationBarView.superview != nil, let headerPanels = navigationBarView.headerPanels, headerPanels.superview != nil, headerPanels.alpha > 0.0 else {
+            return NagramOverlayBarInsets(top: nil, bottom: nil)
+        }
+        return NagramOverlayBarInsets(top: max(0.0, headerPanels.convert(headerPanels.bounds, to: self.view).maxY), bottom: nil)
     }
     
     fileprivate private(set) var primaryContext: ChatListLocationContext?
@@ -138,6 +168,50 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
     private var didAppear = false
     private var dismissSearchOnDisappear = false
     public var onDidAppear: (() -> Void)?
+    public var interceptPeerSelection: ((EnginePeer.Id, Int64?, EngineMessage.Id?) -> Bool)?
+    /// Hosted by the chat side list: compact inline rows, an "All Messages" row, a rounded highlight.
+    public let isSideList: Bool
+    /// Set by the chat side list: its header's More button opens the menu of the chat it lists (`sourceView` is where
+    /// the menu grows from).
+    public var sideListMoreAction: ((UIView, ContextGesture?) -> Void)?
+    
+    /// The profile the side list's header is about to push, and the one it expanded into.
+    fileprivate weak var sideListExpansionProfileToPush: ViewController?
+    private weak var sideListExpandedProfile: ViewController?
+    
+    override public func navigationExpansionSource(above controller: ViewController, operation: NavigationExpansionOperation) -> NavigationExpansionSource? {
+        guard self.isSideList, self.isNodeLoaded else {
+            return nil
+        }
+        switch operation {
+        case .push:
+            guard let profile = self.sideListExpansionProfileToPush, profile === controller else {
+                return nil
+            }
+            self.sideListExpansionProfileToPush = nil
+        case .pop, .interactivePop:
+            guard let profile = self.sideListExpandedProfile, profile === controller else {
+                return nil
+            }
+        }
+        guard let barView = self.chatListDisplayNode.navigationBarView.view, let titleView = chatListSideListTitleView(in: barView), titleView.glassPillFrame != nil else {
+            return nil
+        }
+        if case .push = operation {
+            self.sideListExpandedProfile = controller
+        }
+        let avatar = self.primaryContext?.sideListAvatarButtonNodes
+        return ChatListSideListExpansionSource(titleView: titleView, barView: barView as? ChatListNavigationBar.View, avatarButtonNode: avatar?.button, avatarView: avatar?.avatar, isDark: self.presentationData.theme.overallDarkAppearance)
+    }
+    
+    /// Offers a tap to `interceptPeerSelection`, resolved to the parent's thread (`chatSideListResolvedSelection`).
+    private func interceptsSelection(peer: EnginePeer, threadId: Int64?, messageId: EngineMessage.Id?, isListRow: Bool) -> Bool {
+        guard let interceptPeerSelection = self.interceptPeerSelection else {
+            return false
+        }
+        let resolved = chatSideListResolvedSelection(location: self.location, peerId: peer.id, threadId: threadId, isListRow: isListRow)
+        return interceptPeerSelection(resolved.peerId, resolved.threadId, messageId)
+    }
         
     private var passcodeLockTooltipDisposable = MetaDisposable()
     private var didShowPasscodeLockTooltipController = false
@@ -163,6 +237,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
     private let isReorderingTabsValue = ValuePromise<Bool>(false)
     
     private(set) var tabContainerData: ([ChatListFilterTabEntry], Bool, Int32?)?
+    private(set) var nagramFolderTabIcons: [ChatListFilterTabEntryId: String] = [:] // MARK: NAGRAM — 首页文件夹标签图标。
     var hasTabs: Bool {
         if let tabContainerData = self.tabContainerData {
             let isEmpty = tabContainerData.0.count <= 1 || tabContainerData.1
@@ -192,6 +267,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
     private(set) var isPremium: Bool = false
     private(set) var storyPostingAvailability: StoriesConfiguration.PostingAvailability = .disabled
     private var storiesPostingAvailabilityDisposable: Disposable?
+    private var nagramLayoutSettingsDisposable: Disposable? // MARK: NAGRAM
     private let storyPostingAvailabilityValue = ValuePromise<StoriesConfiguration.PostingAvailability>(.disabled)
     
     private var didSetupTabs = false
@@ -213,6 +289,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
     private var storyArchiveSubscriptionsDisposable: Disposable?
     
     private var rawStorySubscriptions: EngineStorySubscriptions?
+    private var nagramAccountStoryCount: Int = 0 // MARK: NAGRAM — 顶部隐藏后仍需保留发布数量限制。
     private var shouldFixStorySubscriptionOrder: Bool = false
     private var fixedStorySubscriptionOrder: [EnginePeer.Id] = []
     private(set) var orderedStorySubscriptions: EngineStorySubscriptions?
@@ -250,8 +327,18 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
         }
     }
     
-    public init(context: AccountContext, location: ChatListControllerLocation, controlsHistoryPreload: Bool, hideNetworkActivityStatus: Bool = false, previewing: Bool = false, enableDebugActions: Bool) {
+    // MARK: NAGRAM
+    private var currentChatListFilterId: Int32? {
+        return self.chatListDisplayNode.mainContainerNode.currentItemNode.chatListFilter?.id ?? self.sourceChatListFilter
+    }
+    
+    public func updateSourceChatListFilter(_ value: Int32?) {
+        self.sourceChatListFilter = value
+    }
+    
+    public init(context: AccountContext, location: ChatListControllerLocation, controlsHistoryPreload: Bool, hideNetworkActivityStatus: Bool = false, previewing: Bool = false, enableDebugActions: Bool, isSideList: Bool = false, sourceChatListFilter: Int32? = nil) {
         self.context = context
+        self.isSideList = isSideList
         self.controlsHistoryPreload = controlsHistoryPreload
         self.hideNetworkActivityStatus = hideNetworkActivityStatus
         self.chatListLoading = WyGramChatListLoading(
@@ -264,6 +351,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
         
         self.location = location
         self.previewing = previewing
+        self.sourceChatListFilter = sourceChatListFilter // MARK: NAGRAM
         
         self.presentationData = (context.sharedContext.currentPresentationData.with { $0 })
         self.presentationDataValue.set(.single(self.presentationData))
@@ -356,19 +444,21 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                         self.tabBarItem.animationOffset = CGPoint(x: 0.0, y: UIScreenPixel)
                     }
                     
-                    self.primaryContext?.leftButton = AnyComponentWithIdentity(id: "edit", component: AnyComponent(NavigationButtonComponent(
+                    self.primaryContext?.leftButton = NavigationBarComponent.Button(id: "edit",
                         content: .text(title: self.presentationData.strings.Common_Edit, isBold: false),
-                        pressed: { [weak self] _ in
+                        action: { [weak self] _ in
                             self?.editPressed()
                         }
-                    )))
+                    )
                     
-                    self.primaryContext?.rightButton = AnyComponentWithIdentity(id: "compose", component: AnyComponent(NavigationButtonComponent(
+                    self.primaryContext?.rightButton = NavigationBarComponent.Button(id: "compose",
                         content: .icon(imageName: "Chat List/ComposeIcon"),
-                        pressed: { [weak self] _ in
+                        // MARK: NAGRAM — keep the compose button on clear glass instead of upstream 13.1.2's accent capsule.
+                        tint: .generic,
+                        action: { [weak self] _ in
                             self?.composePressed()
                         }
-                    )))
+                    )
                     
                     //let backBarButtonItem = UIBarButtonItem(title: self.presentationData.strings.DialogList_Title, style: .plain, target: nil, action: nil)
                     //backBarButtonItem.accessibilityLabel = self.presentationData.strings.Common_Back
@@ -376,12 +466,12 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                 } else {
                     switch self.location {
                     case .chatList:
-                        self.primaryContext?.rightButton = AnyComponentWithIdentity(id: "edit", component: AnyComponent(NavigationButtonComponent(
+                        self.primaryContext?.rightButton = NavigationBarComponent.Button(id: "edit",
                             content: .text(title: self.presentationData.strings.Common_Edit, isBold: false),
-                            pressed: { [weak self] _ in
+                            action: { [weak self] _ in
                                 self?.editPressed()
                             }
-                        )))
+                        )
                     case .forum:
                         break
                     case .savedMessagesChats:
@@ -418,23 +508,12 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                     strongSelf.chatListDisplayNode.willScrollToTop()
                     strongSelf.chatListDisplayNode.effectiveContainerNode.currentItemNode.scrollToPosition(.top(adjustForTempInset: false))
                 case let .known(offset):
-                    // MARK: Swiftgram
-                    let sgAllChatsHiddden = SGSimpleSettings.shared.allChatsHidden
-                    var mainContainerNode_availableFilters = strongSelf.chatListDisplayNode.mainContainerNode.availableFilters
-                    if sgAllChatsHiddden {
-                        mainContainerNode_availableFilters.removeAll { $0 == .all }
-                    }
-                    let isFirstFilter = strongSelf.chatListDisplayNode.effectiveContainerNode.currentItemNode.chatListFilter == mainContainerNode_availableFilters.first?.filter
+                    let isFirstFilter = strongSelf.chatListDisplayNode.effectiveContainerNode.currentItemNode.chatListFilter == strongSelf.chatListDisplayNode.mainContainerNode.availableFilters.first?.filter
                     
                     if offset <= ChatListNavigationBar.searchScrollHeight + 1.0 && strongSelf.chatListDisplayNode.inlineStackContainerNode != nil {
                         strongSelf.setInlineChatList(location: nil)
                     } else if offset <= ChatListNavigationBar.searchScrollHeight + 1.0 && !isFirstFilter {
-                        // MARK: Swiftgram
-                        var effectiveContainerNode_availableFilters = strongSelf.chatListDisplayNode.mainContainerNode.availableFilters
-                        if sgAllChatsHiddden {
-                            effectiveContainerNode_availableFilters.removeAll { $0 == .all }
-                        }
-                        let firstFilter = effectiveContainerNode_availableFilters.first ?? .all
+                        let firstFilter = strongSelf.chatListDisplayNode.effectiveContainerNode.availableFilters.first ?? .all
                         let targetTab: ChatListFilterTabEntryId
                         switch firstFilter {
                             case .all:
@@ -463,8 +542,10 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
             if let strongSelf = self {
                 if count.0 == 0 {
                     strongSelf.tabBarItem.badgeValue = ""
+                    strongSelf.tabBarItem.accessibilityValue = nil
                 } else {
                     strongSelf.tabBarItem.badgeValue = compactNumericCountString(Int(count.0), decimalSeparator: presentationData.dateTimeFormat.decimalSeparator)
+                    strongSelf.tabBarItem.accessibilityValue = presentationData.strings.VoiceOver_Chat_UnreadMessages(count.0)
                 }
             }
         }).strict()
@@ -768,25 +849,19 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                     return
                 }
                 
-                if let navigationBarView = strongSelf.chatListDisplayNode.navigationBarView.view as? ChatListNavigationBar.View, let headerPanelsView = navigationBarView.headerPanels as? HeaderPanelContainerComponent.View, let tabsView = headerPanelsView.tabs as? HorizontalTabsComponent.View {
+                if let tabsView = strongSelf.chatListDisplayNode.nagramFolderTabsView { // MARK: NAGRAM — 标签可能在底部
                     tabsView.updateTabSwitchFraction(fraction: fraction, isDragging: strongSelf.chatListDisplayNode.mainContainerNode.isSwitchingCurrentItemFilterByDragging, transition: ComponentTransition(transition))
                 }
-                // MARK: Swiftgram
-                let switchingToFilterId: Int32
-                switch (filter) {
-                    case let .filter(filterId):
-                        switchingToFilterId = filterId
-                    default:
-                        switchingToFilterId = -1
-                }
-                
                 if fraction.isZero {
-                    let accountId = "\(strongSelf.context.account.peerId.id._internalGetInt64Value())"
-                    if SGSimpleSettings.shared.lastAccountFolders[accountId] != switchingToFilterId {
-                        SGSimpleSettings.shared.lastAccountFolders[accountId] = switchingToFilterId
+                    let folderId: Int32
+                    switch filter {
+                    case .all:
+                        folderId = NagramSettings.chatListAllChatsFolderId
+                    case let .filter(id):
+                        folderId = id
                     }
+                    NagramSettings.shared.setChatListStartupLastFolderId(folderId, accountPeerId: strongSelf.context.account.peerId.toInt64()) // MARK: NAGRAM
                 }
-
             }
             self.reloadFilters()
         }
@@ -810,8 +885,27 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
         })
         
         self.updateNavigationMetadata()
-
+        // MARK: NAGRAM
         self.updateTabBarSearchState(ViewController.TabBarSearchState(isActive: false), transition: .immediate)
+        // MARK: NAGRAM
+        self.nagramLayoutSettingsDisposable = (combineLatest(
+            nagramBottomBarSettingsSignal(),
+            nagramBoolSignal("nagram.chatListFolderTabsCompact", defaultValue: false),
+            nagramStringSignal("nagram.chatListFolderTabDisplayMode", defaultValue: NagramChatListFolderTabDisplayMode.text.rawValue),
+            nagramBoolSignal("nagram.hideAllChatsFolder", defaultValue: false),
+            nagramBoolSignal("nagram.hideFolderUnreadCount", defaultValue: false), // MARK: NAGRAM
+            nagramBoolSignal("nagram.chatListFolderTabsAtBottom", defaultValue: false) // MARK: NAGRAM
+        )
+        |> deliverOnMainQueue).startStrict(next: { [weak self] _ in
+            guard let self else {
+                return
+            }
+            self.requestLayout(transition: .animated(duration: 0.3, curve: .linear))
+            // MARK: NAGRAM — Folder filters only belong to the root chat list. Loading them in archive creates empty adjacent nodes that dismiss the archive controller.
+            if case .chatList(.root) = self.location {
+                self.reloadFilters()
+            }
+        })
         
         self.globalControlPanelsContextStateDisposable = (self.globalControlPanelsContext.state
         |> deliverOnMainQueue).startStrict(next: { [weak self] state in
@@ -851,6 +945,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
         self.preloadStorySubscriptionsDisposable?.dispose()
         self.storyProgressDisposable?.dispose()
         self.storiesPostingAvailabilityDisposable?.dispose()
+        self.nagramLayoutSettingsDisposable?.dispose() // MARK: NAGRAM
         self.sharedOpenStoryProgressDisposable.dispose()
         for (_, disposable) in self.preloadStoryResourceDisposables {
             disposable.dispose()
@@ -866,25 +961,10 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
         switch currentContext.location {
         case .chatList:
             self.navigationBar?.userInfo = nil
-            self.navigationBar?.allowsCustomTransition = {
-                return false
-            }
         case let .forum(peerId):
             self.navigationBar?.userInfo = PeerInfoNavigationSourceTag(peerId: peerId, threadId: nil)
-            self.navigationBar?.allowsCustomTransition = { [weak self] in
-                guard let strongSelf = self else {
-                    return false
-                }
-                if strongSelf.navigationBar?.userInfo == nil {
-                    return false
-                }
-                return true
-            }
         case .savedMessagesChats:
             self.navigationBar?.userInfo = nil
-            self.navigationBar?.allowsCustomTransition = {
-                return false
-            }
         }
     }
     
@@ -1005,11 +1085,11 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
             guard let filter = filters.first(where: { $0.id == id }) else {
                 return .single(nil)
             }
-            guard case let .filter(_, _, _, data) = filter else {
+            guard case let .filter(filterId, _, _, data) = filter else {
                 return .single(nil)
             }
             
-            let filterPredicate: ChatListFilterPredicate = chatListFilterPredicate(filter: data, accountPeerId: context.account.peerId)
+            let filterPredicate: ChatListFilterPredicate = chatListFilterPredicate(filter: data, accountPeerId: context.account.peerId, includeRecentPeerIds: nagramChatListFilterRecentPeerIds(accountPeerId: context.account.peerId, filterId: filterId)) // MARK: NAGRAM
             return context.engine.peers.getChatListPeers(filterPredicate: filterPredicate)
             |> mapToSignal { peers -> Signal<(areMuted: Bool, peerIds: [EnginePeer.Id])?, NoError> in
                 let peerIds = peers.map(\.id)
@@ -1065,7 +1145,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
             if let id = id {
                 items.append(.action(ContextMenuActionItem(text: self.presentationData.strings.ChatList_EditFolder, icon: { theme in
                     return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Edit"), color: theme.contextMenu.primaryColor)
-                }, action: { c, f in
+                }, action: { [weak self] c, f in
                     c?.dismiss(completion: { [weak self] in
                         guard let self else {
                             return
@@ -1307,7 +1387,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                 }
             } else {
                 items.append(.action(ContextMenuActionItem(text: self.presentationData.strings.ChatList_EditFolders, icon: { theme in
-                    return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Edit"), color: theme.contextMenu.primaryColor)
+                    return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/EditFolder"), color: theme.contextMenu.primaryColor)
                 }, action: { [weak self] c, f in
                     c?.dismiss(completion: {
                         guard let self else {
@@ -1319,7 +1399,9 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
             }
             
             if filters.count > 1 {
-                items.append(.separator)
+                if id != nil {
+                    items.append(.separator)
+                }
                 items.append(.action(ContextMenuActionItem(text: self.presentationData.strings.ChatList_ReorderTabs, icon: { theme in
                     return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/ReorderItems"), color: theme.contextMenu.primaryColor)
                 }, action: { [weak self] c, f in
@@ -1337,6 +1419,11 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                         }
                     })
                 })))
+            }
+            if id == nil {
+                items.append(.separator)
+                
+                items.append(.custom(ChatListFoldersTipContextItem(text: self.presentationData.strings.ChatList_FoldersTip), false))
             }
             
             if let sourceNode {
@@ -1430,9 +1517,20 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
             strongSelf.setPeerThreadHidden(peerId: peerId, threadId: threadId, isHidden: isHidden)
         }
         
+        self.chatListDisplayNode.mainContainerNode.sideListAllThreadsSelected = { [weak self] in
+            guard let self, let interceptPeerSelection = self.interceptPeerSelection, case let .savedMessagesChats(parentPeerId) = self.location else {
+                return
+            }
+            let _ = interceptPeerSelection(parentPeerId, nil, nil)
+        }
         self.chatListDisplayNode.mainContainerNode.peerSelected = { [weak self] peer, threadId, animated, activateInput, promoInfo in
             Task { @MainActor [weak self] in
                 guard let self, let openingId = self.chatListLoading.beginOpening() else {
+                    return
+                }
+                if self.interceptsSelection(peer: peer, threadId: threadId, messageId: nil, isListRow: true) {
+                    self.chatListLoading.finishOpening(openingId)
+                    self.chatListDisplayNode.mainContainerNode.currentItemNode.clearHighlightAnimated(true)
                     return
                 }
                 
@@ -1522,12 +1620,13 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                             )),
                             subject: subject,
                             keepStack: .always,
+                            chatListFilter: self.currentChatListFilterId,
                             completion: { [weak self] controller in
                                 self?.chatListLoading.waitForOpenedChat(openingId, ready: controller.ready.get())
                             },
                             chatListCompletion: { [weak self] controller in
                                 self?.chatListLoading.waitForOpenedChat(openingId, ready: controller.ready.get())
-                            }
+                            } // MARK: NAGRAM — 话题聊天也保留当前分组。
                         ))
                         
                         self.chatListDisplayNode.clearHighlightAnimated(true)
@@ -1554,7 +1653,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                             animated: !scrollToEndIfExists,
                             options: navigationAnimationOptions,
                             parentGroupId: groupId._asGroup(),
-                            chatListFilter: self.chatListDisplayNode.mainContainerNode.currentItemNode.chatListFilter?.id, completion: { [weak self] controller in
+                            chatListFilter: self.currentChatListFilterId, completion: { [weak self] controller in // MARK: NAGRAM
                                 guard let self else {
                                     return
                                 }
@@ -1786,6 +1885,12 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
         
         self.chatListDisplayNode.requestOpenMessageFromSearch = { [weak self] peer, threadId, messageId, deactivateOnAction in
             if let strongSelf = self {
+                if strongSelf.interceptsSelection(peer: peer, threadId: threadId, messageId: messageId, isListRow: false) {
+                    if deactivateOnAction {
+                        strongSelf.deactivateSearch(animated: false)
+                    }
+                    return
+                }
                 strongSelf.openMessageFromSearchDisposable.set((strongSelf.context.engine.peers.ensurePeerIsLocallyAvailable(peer: peer)
                 |> deliverOnMainQueue).startStrict(next: { [weak strongSelf] actualPeer in
                     if let strongSelf = strongSelf {
@@ -1816,6 +1921,12 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
         
         self.chatListDisplayNode.requestOpenPeerFromSearch = { [weak self] peer, threadId, dismissSearch in
             if let strongSelf = self {
+                if strongSelf.interceptsSelection(peer: peer, threadId: threadId, messageId: nil, isListRow: false) {
+                    if dismissSearch {
+                        strongSelf.deactivateSearch(animated: false)
+                    }
+                    return
+                }
                 let storedPeer = strongSelf.context.engine.peers.ensurePeerIsLocallyAvailable(peer: peer) |> map { _ -> Void in return Void() }
                 strongSelf.openMessageFromSearchDisposable.set((storedPeer |> deliverOnMainQueue).startStrict(completed: { [weak strongSelf] in
                     if let strongSelf = strongSelf {
@@ -2097,21 +2208,37 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                 let contextController = makeContextController(context: strongSelf.context, presentationData: strongSelf.presentationData, source: .controller(ContextControllerContentSourceImpl(controller: communityController, sourceNode: node, navigationController: strongSelf.navigationController as? NavigationController)), items: chatContextMenuItems(context: strongSelf.context, peerId: peer.id, promoInfo: nil, source: .search(source), chatListController: strongSelf, joined: false) |> map { ContextController.Items(content: .list($0)) }, gesture: gesture)
                 strongSelf.presentInGlobalOverlay(contextController)
             } else {
-                let contextContentSource: ContextContentSource
-                if peer.id.namespace == Namespaces.Peer.SecretChat, let node = node.subnodes?.first as? ContextExtractedContentContainingNode {
-                    contextContentSource = .extracted(ChatListHeaderBarContextExtractedContentSource(controller: strongSelf, sourceNode: node, sourceView: nil, keepInPlace: false))
-                } else {
-                    var subject: ChatControllerSubject?
-                    if case let .search(messageId) = source, let id = messageId {
-                        subject = .message(id: .id(id), highlight: nil, timecode: nil, setupReply: false)
-                    }
-                    let chatController = strongSelf.context.sharedContext.makeChatController(context: strongSelf.context, chatLocation: .peer(id: peer.id), subject: subject, botStart: nil, mode: .standard(.previewing), params: nil)
-                    chatController.canReadHistory.set(false)
-                    contextContentSource = .controller(ContextControllerContentSourceImpl(controller: chatController, sourceNode: node, navigationController: strongSelf.navigationController as? NavigationController))
+                var dismissPreviewingImpl: ((Bool) -> (() -> Void))?
+                var subject: ChatControllerSubject?
+                if case let .search(messageId) = source, let id = messageId {
+                    subject = .message(id: .id(id), highlight: nil, timecode: nil, setupReply: false)
                 }
+                let chatController = strongSelf.context.sharedContext.makeChatController(context: strongSelf.context, chatLocation: .peer(id: peer.id), subject: subject, botStart: nil, mode: .standard(.previewing), params: nil)
+                chatController.customNavigationController = strongSelf.navigationController as? NavigationController
+                chatController.canReadHistory.set(false)
+                chatController.dismissPreviewing = { animateIn in
+                    return dismissPreviewingImpl?(animateIn) ?? {}
+                }
+                let contextContentSource: ContextContentSource = .controller(ContextControllerContentSourceImpl(controller: chatController, sourceNode: node, navigationController: strongSelf.navigationController as? NavigationController))
                 
                 let contextController = makeContextController(context: strongSelf.context, presentationData: strongSelf.presentationData, source: contextContentSource, items: chatContextMenuItems(context: strongSelf.context, peerId: peer.id, promoInfo: nil, source: .search(source), chatListController: strongSelf, joined: false) |> map { ContextController.Items(content: .list($0)) }, gesture: gesture)
                 strongSelf.presentInGlobalOverlay(contextController)
+                
+                dismissPreviewingImpl = { [weak self, weak contextController] animateIn in
+                    if let self, let contextController {
+                        if animateIn {
+                            contextController.statusBar.statusBarStyle = .Ignore
+                            contextController.animateDismissalIfNeeded()
+                            self.present(contextController, in: .window(.root))
+                            return {
+                                contextController.dismissNow()
+                            }
+                        } else {
+                            contextController.dismiss()
+                        }
+                    }
+                    return {}
+                }
             }
         }
         
@@ -2216,19 +2343,18 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
             if self.previewing {
                 self.storiesReady.set(.single(true))
             } else {
-                // MARK: Swiftgram
-                let hideStoriesSignal = sgSimpleSettingsBoolSignal(.hideStories, defaultValue: false)
-                
-                self.storySubscriptionsDisposable = (combineLatest(self.context.engine.messages.storySubscriptions(isHidden: self.location == .chatList(groupId: .archive)), hideStoriesSignal)
-                |> deliverOnMainQueue).startStrict(next: { [weak self] rawStorySubscriptions, hideStories in
+                // MARK: NAGRAM — 隐藏动态:combineLatest hideStories 开关,开启时清空 stories 订阅(即时刷新)
+                self.storySubscriptionsDisposable = (combineLatest(self.context.engine.messages.storySubscriptions(isHidden: self.location == .chatList(groupId: .archive)), nagramBoolSignal("nagram.hideStories", defaultValue: false), nagramBoolSignal("nagram.hideTopStories", defaultValue: false))
+                |> deliverOnMainQueue).startStrict(next: { [weak self] rawStorySubscriptions, hideStories, hideTopStories in
                     guard let self else {
                         return
                     }
+
+                    self.nagramAccountStoryCount = rawStorySubscriptions.accountItem?.storyCount ?? 0 // MARK: NAGRAM
                     var rawStorySubscriptions = rawStorySubscriptions
-                    if hideStories {
+                    if hideStories || hideTopStories { // MARK: NAGRAM — 顶部区域独立于发布和头像动态。
                         rawStorySubscriptions = EngineStorySubscriptions(accountItem: nil, items: [], hasMoreToken: nil)
                     }
-                    
                     self.rawStorySubscriptions = rawStorySubscriptions
                     var items: [EngineStorySubscriptions.Item] = []
                     if self.shouldFixStorySubscriptionOrder {
@@ -2515,6 +2641,8 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
             return
         }
         
+        // MARK: NAGRAM — 保留计数用于诊断，不向用户显示内部控制器数量。
+        /*
         #if true && DEBUG
         DispatchQueue.main.asyncAfter(deadline: DispatchTime.now() + 1.0, execute: { [weak self] in
             guard let strongSelf = self else {
@@ -2526,6 +2654,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
             }
         })
         #endif
+        */
 
         if let componentView = self.chatListHeaderView(), let storyPeerListView = componentView.storyPeerListView(), let _ = storyPeerListView.lockViewFrame(), !self.didShowPasscodeLockTooltipController, !"".isEmpty {
             self.passcodeLockTooltipDisposable.set(combineLatest(queue: .mainQueue(), ApplicationSpecificNotice.getPasscodeLockTips(accountManager: self.context.sharedContext.accountManager), self.context.sharedContext.accountManager.accessChallengeData() |> take(1)).startStrict(next: { [weak self] tooltipValue, passcodeView in
@@ -2535,7 +2664,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                             if hasPasscode {
                                 let _ = ApplicationSpecificNotice.setPasscodeLockTips(accountManager: strongSelf.context.sharedContext.accountManager).startStandalone()
                                 
-                                let tooltipController = TooltipController(content: .text(strongSelf.presentationData.strings.DialogList_PasscodeLockHelp.replacingOccurrences(of: "Telegram", with: "WyGram") /* MARK: Swiftgram */), baseFontSize: strongSelf.presentationData.listsFontSize.baseDisplaySize, dismissByTapOutside: true)
+                                let tooltipController = TooltipController(content: .text(strongSelf.presentationData.strings.DialogList_PasscodeLockHelp), baseFontSize: strongSelf.presentationData.listsFontSize.baseDisplaySize, dismissByTapOutside: true)
                                 strongSelf.present(tooltipController, in: .window(.root), with: TooltipControllerPresentationArguments(sourceViewAndRect: { [weak self] in
                                     if let self, let componentView = self.chatListHeaderView(), let storyPeerListView = componentView.storyPeerListView(), let lockViewFrame = storyPeerListView.lockViewFrame() {
                                         return (storyPeerListView, lockViewFrame.offsetBy(dx: 4.0, dy: 14.0))
@@ -2559,8 +2688,9 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
             let suggestedLocalization = self.context.engine.data.get(TelegramEngine.EngineData.Item.Configuration.SuggestedLocalization())
             
             let signal = combineLatest(
-                self.context.sharedContext.accountManager.transaction { transaction -> String in
+                self.context.sharedContext.accountManager.transaction { transaction -> (languageCode: String, isCustomLocalization: Bool) in
                     let languageCode: String
+                    var isCustomLocalization = false
                     if let current = transaction.getSharedData(SharedDataKeys.localizationSettings)?.get(LocalizationSettings.self) {
                         let code = current.primaryComponent.languageCode
                         let rawSuffix = "-raw"
@@ -2569,20 +2699,27 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                         } else {
                             languageCode = code
                         }
+                        // MARK: NAGRAM — only a custom language pack carries a base pack as its secondary component.
+                        isCustomLocalization = current.secondaryComponent != nil
                     } else {
                         languageCode = "en"
                     }
-                    return languageCode
+                    return (languageCode, isCustomLocalization)
                 },
                 suggestedLocalization
             )
             |> mapToSignal({ value -> Signal<(String, SuggestedLocalizationInfo)?, NoError> in
-                guard let suggestedLocalization = value.1, !suggestedLocalization.isSeen && suggestedLocalization.languageCode != "en" && suggestedLocalization.languageCode != value.0 else {
+                // MARK: NAGRAM — a user who applied a custom language pack chose it on purpose. The suggestion
+                // preselects the server's language, so its OK button switches them back to it (likely I0047, I0051).
+                guard !value.0.isCustomLocalization else {
+                    return .single(nil)
+                }
+                guard let suggestedLocalization = value.1, !suggestedLocalization.isSeen && suggestedLocalization.languageCode != "en" && suggestedLocalization.languageCode != value.0.languageCode else {
                     return .single(nil)
                 }
                 return context.engine.localization.suggestedLocalizationInfo(languageCode: suggestedLocalization.languageCode, extractKeys: LanguageSuggestionControllerStrings.keys)
                 |> map({ suggestedLocalization -> (String, SuggestedLocalizationInfo)? in
-                    return (value.0, suggestedLocalization)
+                    return (value.0.languageCode, suggestedLocalization)
                 })
             })
         
@@ -2700,7 +2837,11 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                 ], actionLayout: .vertical, parseMarkdown: true), in: .window(.root))
             }))
             
-            Queue.mainQueue().after(1.0, {
+            Queue.mainQueue().after(1.0, { [weak self] in
+                guard let self else {
+                    return
+                }
+
                 let _ = (
                     self.context.engine.data.get(
                         TelegramEngine.EngineData.Item.Peer.Peer(id: self.context.account.peerId),
@@ -2927,13 +3068,8 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
             if self.previousItem != nil {
                 displayBackButton = true
             }
-            var navigationBackTitle: String?
-            if case .chatList(.archive) = self.location {
-                navigationBackTitle = self.presentationData.strings.Common_Back
-            }
             primaryContent = ChatListHeaderComponent.Content(
                 title: self.plainTitle,
-                navigationBackTitle: navigationBackTitle,
                 titleComponent: primaryContext.chatTitleComponent.flatMap { AnyComponent<Empty>($0) },
                 chatListTitle: primaryContext.chatListTitle,
                 leftButton: primaryContext.leftButton,
@@ -2943,14 +3079,14 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                         return
                     }
                     self.navigationBackPressed()
-                } : nil
+                } : nil,
+                overflowInfo: chatListHeaderOverflowInfo(strings: self.presentationData.strings)
             )
         }
         var secondaryContent: ChatListHeaderComponent.Content?
         if let secondaryContext = self.secondaryContext {
             secondaryContent = ChatListHeaderComponent.Content(
                 title: self.plainTitle,
-                navigationBackTitle: nil,
                 titleComponent: secondaryContext.chatTitleComponent.flatMap { AnyComponent<Empty>($0) },
                 chatListTitle: secondaryContext.chatListTitle,
                 leftButton: secondaryContext.leftButton,
@@ -2960,7 +3096,8 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                         return
                     }
                     self.setInlineChatList(location: nil)
-                }
+                },
+                overflowInfo: chatListHeaderOverflowInfo(strings: self.presentationData.strings)
             )
         }
         
@@ -2978,6 +3115,11 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
             }
         }
         return nil
+    }
+    
+    /// The source for a menu a header button opens: the glass pill the button is in, which morphs into the menu.
+    func headerMenuSourceView(_ sourceView: UIView) -> UIView {
+        return self.chatListHeaderView()?.navigationButtonContextContainer(sourceView: sourceView) ?? sourceView
     }
     
     private func makeCommunityViewController(communityId: EnginePeer.Id, mode: CommunityViewScreenMode = .fullscreen) -> ViewController {
@@ -3009,7 +3151,10 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
     }
     
     private weak var storyCameraTooltip: TooltipScreen?
-    fileprivate func openStoryCamera(fromList: Bool, gesturePullOffset: CGFloat? = nil) {
+    fileprivate func openStoryCamera(fromList: Bool, gesturePullOffset: CGFloat? = nil, sourceView: UIView? = nil) {
+        if NagramSettings.shared.hideStories { // MARK: NAGRAM — 隐藏动态时禁止打开动态发布页
+            return
+        }
         guard !self.context.isFrozen else {
             let controller = self.context.sharedContext.makeAccountFreezeInfoScreen(context: self.context)
             self.push(controller)
@@ -3027,12 +3172,10 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
         }
         
         let storiesCountLimit = self.context.userLimits.maxExpiringStoriesCount
-        var storiesCount = 0
-        if let rawStorySubscriptions = self.rawStorySubscriptions, let accountItem = rawStorySubscriptions.accountItem {
-            storiesCount = accountItem.storyCount
-            if accountItem.storyCount >= self.context.userLimits.maxExpiringStoriesCount {
-                reachedCountLimit = true
-            }
+        // MARK: NAGRAM — 隐藏顶部区域不影响手动发布时的数量限制。
+        let storiesCount = self.nagramAccountStoryCount
+        if storiesCount >= self.context.userLimits.maxExpiringStoriesCount {
+            reachedCountLimit = true
         }
         
         switch self.storyPostingAvailability {
@@ -3087,7 +3230,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                         }
                     }
                 } else {
-                    if let rightButtonView = componentView.rightButtonViews["story"] {
+                    if let rightButtonView = componentView.rightButtonViews["story"] ?? sourceView {
                         sourceFrame = rightButtonView.convert(rightButtonView.bounds, to: nil).offsetBy(dx: 5.0, dy: -8.0)
                     }
                 }
@@ -3216,6 +3359,8 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
         if layout.inVoiceOver != wasInVoiceOver {
             self.chatListDisplayNode.scrollToTop()
         }
+        
+        self.nagramInstallTitleSettingsGesture() // MARK: NAGRAM
         
         if case .chatList = self.location, let componentView = self.chatListHeaderView() {
             componentView.storyComposeAction = { [weak self] offset in
@@ -3596,7 +3741,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
     private func updateLayout(layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {
         var tabContainerOffset: CGFloat = 0.0
         if !self.displayNavigationBar {
-            tabContainerOffset += layout.statusBarHeight ?? 0.0
+            tabContainerOffset += layout.navigationBarStatusBarHeight ?? 0.0
             tabContainerOffset += 44.0 + 20.0
         }
 
@@ -3619,23 +3764,64 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
         }
     }
     
+    // MARK: NAGRAM — 底栏和顶栏都没有设置入口时，长按首页标题进入设置，避免无法再进入设置。
+    // 标题可能由动态栏绘制并先于标题视图命中，所以手势挂在整个头部上，再按标题区域过滤。
+    private func nagramInstallTitleSettingsGesture() {
+        guard case .chatList(.root) = self.location, let headerView = self.chatListHeaderView() else {
+            return
+        }
+        if headerView.gestureRecognizers?.contains(where: { $0 is NagramTitleSettingsGestureRecognizer }) == true {
+            return
+        }
+        headerView.addGestureRecognizer(NagramTitleSettingsGestureRecognizer(target: self, action: #selector(self.nagramTitleLongPressed(_:))))
+    }
+
+    @objc private func nagramTitleLongPressed(_ recognizer: UILongPressGestureRecognizer) {
+        guard recognizer.state == .began, let headerView = recognizer.view as? ChatListHeaderComponent.View else {
+            return
+        }
+        let settings = NagramSettings.shared
+        guard (settings.hideTabBar || settings.hideTabBarSettings) && settings.hideChatListSettingsButton else {
+            return
+        }
+        var titleFrames: [CGRect] = []
+        if let storyPeerListView = headerView.storyPeerListView() {
+            titleFrames.append(storyPeerListView.convert(storyPeerListView.titleFrame(), to: headerView))
+        }
+        if let titleView = headerView.findTitleView() {
+            titleFrames.append(titleView.convert(titleView.bounds, to: headerView))
+        }
+        let location = recognizer.location(in: headerView)
+        guard titleFrames.contains(where: { !$0.isEmpty && $0.insetBy(dx: -12.0, dy: -12.0).contains(location) }) else {
+            return
+        }
+        self.settingsPressed()
+    }
+
+    // MARK: NAGRAM — hideTabBar 时 header「⋯」入口:push 完整系统设置页。
+    @objc fileprivate func settingsPressed() {
+        if let rootController = self.context.sharedContext.mainWindow?.viewController as? TelegramRootControllerInterface, let settingsController = rootController.getSettingsController() {
+            (self.navigationController as? NavigationController)?.pushViewController(settingsController)
+        }
+    }
+
     @objc func editPressed() {
         if self.secondaryContext == nil {
             if case .chatList(.root) = self.chatListDisplayNode.effectiveContainerNode.location {
-                self.effectiveContext?.leftButton = AnyComponentWithIdentity(id: "done", component: AnyComponent(NavigationButtonComponent(
+                self.effectiveContext?.leftButton = NavigationBarComponent.Button(id: "done",
                     content: .text(title: self.presentationData.strings.Common_Done, isBold: true),
-                    pressed: { [weak self] _ in
+                    action: { [weak self] _ in
                         self?.donePressed()
                     }
-                )))
+                )
                 (self.navigationController as? NavigationController)?.updateMasterDetailsBlackout(.details, transition: .animated(duration: 0.5, curve: .spring))
             } else {
-                self.effectiveContext?.rightButton = AnyComponentWithIdentity(id: "done", component: AnyComponent(NavigationButtonComponent(
+                self.effectiveContext?.rightButton = NavigationBarComponent.Button(id: "done",
                     content: .text(title: self.presentationData.strings.Common_Done, isBold: true),
-                    pressed: { [weak self] _ in
+                    action: { [weak self] _ in
                         self?.donePressed()
                     }
-                )))
+                )
                 (self.navigationController as? NavigationController)?.updateMasterDetailsBlackout(.master, transition: .animated(duration: 0.5, curve: .spring))
             }
         }
@@ -3654,11 +3840,12 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
         if let layout = self.validLayout {
             self.updateLayout(layout: layout, transition: .animated(duration: 0.2, curve: .easeInOut))
         }
-        if SGSimpleSettings.shared.hideTabBar {
+        // MARK: NAGRAM — hideTabBar 时进入选择模式显示 tab bar 区(供选择 toolbar)
+        if NagramSettings.shared.hideTabBar {
             (self.parent as? TabBarController)?.updateIsTabBarHidden(false, transition: .animated(duration: 0.2, curve: .easeInOut))
         }
     }
-    
+
     @objc fileprivate func donePressed() {
         let skipLayoutUpdate = self.reorderingDonePressed()
         
@@ -3683,11 +3870,12 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                 self.updateLayout(layout: layout, transition: .animated(duration: 0.2, curve: .easeInOut))
             }
         }
-        if SGSimpleSettings.shared.hideTabBar {
+        // MARK: NAGRAM — hideTabBar 时结束选择模式重新隐藏 tab bar
+        if NagramSettings.shared.hideTabBar {
             (self.parent as? TabBarController)?.updateIsTabBarHidden(true, transition: .animated(duration: 0.2, curve: .easeInOut))
         }
     }
-    
+
     private var skipTabContainerUpdate = false
     fileprivate func reorderingDonePressed() -> Bool {
         guard let defaultFilters = self.tabContainerData else {
@@ -3705,7 +3893,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
         let _ = defaultFilterIds
         
         var reorderedFilterIdsValue: [Int32]?
-        if let navigationBarView = self.chatListDisplayNode.navigationBarView.view as? ChatListNavigationBar.View, let headerPanelsView = navigationBarView.headerPanels as? HeaderPanelContainerComponent.View, let tabsView = headerPanelsView.tabs as? HorizontalTabsComponent.View, let reorderedItemIds = tabsView.reorderedItemIds {
+        if let tabsView = self.chatListDisplayNode.nagramFolderTabsView, let reorderedItemIds = tabsView.reorderedItemIds { // MARK: NAGRAM — 标签可能在底部
             reorderedFilterIdsValue = reorderedItemIds.compactMap { item -> Int32? in
                 guard let value = item.base as? Int32 else {
                     return nil
@@ -3835,7 +4023,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
     
     public static func openMoreMenu(context: AccountContext, peerId: EnginePeer.Id, sourceController: ViewController, isViewingAsTopics: Bool, sourceView: UIView, gesture: ContextGesture?) {
         let _ = (context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId))
-        |> deliverOnMainQueue).startStandalone(next: { peer in
+        |> deliverOnMainQueue).startStandalone(next: { [sourceController] peer in
             guard case let .channel(channel) = peer else {
                 return
             }
@@ -4052,32 +4240,46 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                 })))
             }
 
-            let contextController = makeContextController(presentationData: presentationData, source: .reference(HeaderContextReferenceContentSource(controller: self, sourceView: sourceView)), items: .single(ContextController.Items(content: .list(items))), gesture: gesture)
+            let contextController = makeContextController(presentationData: presentationData, source: .reference(HeaderContextReferenceContentSource(controller: self, sourceView: self.headerMenuSourceView(sourceView))), items: .single(ContextController.Items(content: .list(items))), gesture: gesture)
             self.presentInGlobalOverlay(contextController)
         })
     }
     
+    /// iPhone Duo: the side column's "…" menu, the buttons that did not fit; each runs its own action
+    /// from the "…" button.
+    func openSideColumnOverflowMenu(sourceView: UIView, items: [NavigationBarComponent.OverflowItem]) {
+        let presentationData = self.presentationData
+        let menuItems: [ContextMenuItem] = items.map { item in
+            return .action(ContextMenuActionItem(text: item.title, icon: { theme in
+                guard let iconName = item.iconName else {
+                    return nil
+                }
+                return generateScaledImage(image: generateTintedImage(image: UIImage(bundleImageName: iconName), color: theme.contextMenu.primaryColor), size: CGSize(width: 24.0, height: 24.0), opaque: false)
+            }, action: { _, f in
+                f(.default)
+                item.action(sourceView)
+            }))
+        }
+        let contextController = makeContextController(presentationData: presentationData, source: .reference(HeaderContextReferenceContentSource(controller: self, sourceView: sourceView)), items: .single(ContextController.Items(content: .list(menuItems))), gesture: nil)
+        self.presentInGlobalOverlay(contextController)
+    }
+    
     private var initializedFilters = false
     private func reloadFilters(firstUpdate: (() -> Void)? = nil) {
+        // MARK: NAGRAM — Folder filters are only valid in the root chat list.
+        guard case .chatList(.root) = self.location else {
+            firstUpdate?()
+            return
+        }
+
         let filterItems = chatListFilterItems(context: self.context)
         var notifiedFirstUpdate = false
-        
-        // MARK: Swiftgram
-        let experimentalUISettingsKey: ValueBoxKey = ApplicationSpecificSharedDataKeys.experimentalUISettings
-        let displayTabsAtBottomSignal = self.context.sharedContext.accountManager.sharedData(keys: Set([experimentalUISettingsKey]))
-        |> map { sharedData -> Bool in
-            let settings: ExperimentalUISettings = sharedData.entries[experimentalUISettingsKey]?.get(ExperimentalUISettings.self) ?? ExperimentalUISettings.defaultSettings
-            return settings.foldersTabAtBottom
-        }
-        |> distinctUntilChanged
-        
         self.filterDisposable.set((combineLatest(queue: .mainQueue(),
-            displayTabsAtBottomSignal,
             filterItems,
             self.context.account.postbox.peerView(id: self.context.account.peerId),
             self.context.engine.data.get(TelegramEngine.EngineData.Item.Configuration.UserLimits(isPremium: false))
         )
-        |> deliverOnMainQueue).startStrict(next: { [weak self] displayTabsAtBottom, countAndFilterItems, peerView, limits in
+        |> deliverOnMainQueue).startStrict(next: { [weak self] countAndFilterItems, peerView, limits in
             guard let strongSelf = self else {
                 return
             }
@@ -4087,17 +4289,35 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
             
             let (_, items) = countAndFilterItems
             var filterItems: [ChatListFilterTabEntry] = []
+            var nagramFolderTabIcons: [ChatListFilterTabEntryId: String] = [:] // MARK: NAGRAM
+            // MARK: NAGRAM — Keep All Chats available when it is the only folder.
+            let hideAllChats = NagramSettings.shared.hideAllChatsFolder && items.contains(where: {
+                if case .filter = $0.0 {
+                    return true
+                }
+                return false
+            })
             
             for (filter, unreadCount, hasUnmutedUnread) in items {
                 switch filter {
                     case .allChats:
+                        nagramFolderTabIcons[.all] = "💬" // MARK: NAGRAM
+                        if hideAllChats {
+                            continue
+                        }
                         if let isPremium = isPremium, !isPremium && filterItems.count > 0 {
                             filterItems.insert(.all(unreadCount: 0), at: 0)
                         } else {
                             filterItems.append(.all(unreadCount: 0))
                         }
-                    case let .filter(id, title, _, _):
+                    case let .filter(id, title, emoticon, _):
                         filterItems.append(.filter(id: id, text: title, unread: ChatListFilterTabEntryUnreadCount(value: unreadCount, hasUnmuted: hasUnmutedUnread)))
+                        let trimmedEmoticon = emoticon?.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if let trimmedEmoticon, trimmedEmoticon.count == 1 {
+                            nagramFolderTabIcons[.filter(id)] = trimmedEmoticon // MARK: NAGRAM
+                        } else {
+                            nagramFolderTabIcons[.filter(id)] = "📁" // MARK: NAGRAM
+                        }
                 }
             }
             
@@ -4107,29 +4327,30 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                 resolvedItems = []
             }
             
-            let firstItem = countAndFilterItems.1.first?.0 ?? .allChats
-            var firstItemEntryId: ChatListFilterTabEntryId
-            switch firstItem {
-                case .allChats:
-                    firstItemEntryId = .all
-                case let .filter(id, _, _, _):
-                    firstItemEntryId = .filter(id)
-            }
-            // MARK: Swiftgram
-            if !strongSelf.initializedFilters && SGSimpleSettings.shared.rememberLastFolder {
-                if let lastFolder = SGSimpleSettings.shared.lastAccountFolders["\(strongSelf.context.account.peerId.id._internalGetInt64Value())"]{
-                    firstItemEntryId = lastFolder == -1 ? .all : .filter(lastFolder)
+            var firstItemEntryId = resolvedItems.first?.id ?? .all // MARK: NAGRAM
+            if !strongSelf.initializedFilters {
+                let accountPeerId = strongSelf.context.account.peerId.toInt64()
+                let configuredFolderId: Int32?
+                switch NagramSettings.shared.chatListStartupFolderModeValue {
+                case .telegramDefault:
+                    configuredFolderId = nil
+                case .last:
+                    configuredFolderId = NagramSettings.shared.chatListStartupLastFolderId(accountPeerId: accountPeerId)
+                case .specific:
+                    configuredFolderId = NagramSettings.shared.chatListStartupSpecificFolderId(accountPeerId: accountPeerId)
+                }
+                if let configuredFolderId {
+                    firstItemEntryId = configuredFolderId == NagramSettings.chatListAllChatsFolderId ? .all : .filter(configuredFolderId) // MARK: NAGRAM
                 }
             }
             
             var selectedEntryId = !strongSelf.initializedFilters ? firstItemEntryId : strongSelf.chatListDisplayNode.mainContainerNode.currentItemFilter
-            var resetCurrentEntry = false
             if !resolvedItems.contains(where: { $0.id == selectedEntryId }) {
-                resetCurrentEntry = true
                 if let tabContainerData = strongSelf.tabContainerData {
                     var found = false
                     if let index = tabContainerData.0.firstIndex(where: { $0.id == selectedEntryId }) {
-                        for i in (0 ..< index - 1).reversed() {
+                        // MARK: NAGRAM — Search preceding visible tabs without forming a negative range.
+                        for i in (0 ..< index).reversed() {
                             if resolvedItems.contains(where: { $0.id == tabContainerData.0[i].id }) {
                                 selectedEntryId = tabContainerData.0[i].id
                                 found = true
@@ -4138,20 +4359,24 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                         }
                     }
                     if !found {
-                        selectedEntryId = .all
+                        selectedEntryId = resolvedItems.first?.id ?? .all // MARK: NAGRAM
                     }
                 } else {
-                    selectedEntryId = .all
+                    selectedEntryId = resolvedItems.first?.id ?? .all // MARK: NAGRAM
                 }
             }
             let filtersLimit = isPremium == false ? limits.maxFoldersCount : nil
-            strongSelf.tabContainerData = (resolvedItems, displayTabsAtBottom, filtersLimit)
+            strongSelf.nagramFolderTabIcons = nagramFolderTabIcons // MARK: NAGRAM
+            strongSelf.tabContainerData = (resolvedItems, false, filtersLimit)
             var availableFilters: [ChatListContainerNodeFilter] = []
             var hasAllChats = false
             for item in items {
                 switch item.0 {
                     case .allChats:
                         hasAllChats = true
+                        if hideAllChats {
+                            continue
+                        }
                         if let isPremium = isPremium, !isPremium && availableFilters.count > 0 {
                             availableFilters.insert(.all, at: 0)
                         } else {
@@ -4161,10 +4386,10 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                         availableFilters.append(.filter(item.0))
                 }
             }
-            if !hasAllChats {
+            if !hasAllChats && !hideAllChats { // MARK: NAGRAM
                 availableFilters.insert(.all, at: 0)
             }
-            strongSelf.chatListDisplayNode.mainContainerNode.updateAvailableFilters(availableFilters, limit: filtersLimit)
+            strongSelf.chatListDisplayNode.mainContainerNode.updateAvailableFilters(availableFilters, limit: filtersLimit, fallbackId: selectedEntryId) // MARK: NAGRAM
             
             if isPremium == nil && items.isEmpty {
                 strongSelf.mainReady.set(strongSelf.chatListDisplayNode.mainContainerNode.currentItemNode.ready)
@@ -4193,10 +4418,6 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
             if !notifiedFirstUpdate {
                 notifiedFirstUpdate = true
                 firstUpdate?()
-            }
-            
-            if resetCurrentEntry {
-                strongSelf.selectTab(id: selectedEntryId, switchToChatsIfNeeded: false)
             }
         }))
     }
@@ -4254,7 +4475,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
     private func readAllInFilter(id: Int32) {
         for filter in self.chatListDisplayNode.mainContainerNode.availableFilters {
             if case let .filter(filter) = filter, case let .filter(filterId, _, _, data) = filter, filterId == id {
-                let filterPredicate = chatListFilterPredicate(filter: data, accountPeerId: self.context.account.peerId)
+                let filterPredicate = chatListFilterPredicate(filter: data, accountPeerId: self.context.account.peerId, includeRecentPeerIds: nagramChatListFilterRecentPeerIds(accountPeerId: self.context.account.peerId, filterId: filterId)) // MARK: NAGRAM
                 var markItems: [(groupId: EngineChatList.Group, filterPredicate: ChatListFilterPredicate?)] = []
                 markItems.append((.root, filterPredicate))
                 for additionalGroupId in filterPredicate.includeAdditionalPeerGroupIds {
@@ -4617,6 +4838,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                 let _ = (strongSelf.context.engine.peers.updateChatListFiltersInteractively { filters in
                     return filters.filter({ $0.id != id })
                 }).startStandalone()
+                NagramSettings.shared.setRecentChatFolderEnabled(false, accountPeerId: strongSelf.context.account.peerId.toInt64(), filterId: id) // MARK: NAGRAM — 清理本地最近文件夹状态
             }
             
             if strongSelf.chatListDisplayNode.mainContainerNode.currentItemNode.chatListFilter?.id == id {
@@ -4697,6 +4919,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                                     guard let self else {
                                         return
                                     }
+                                    NagramSettings.shared.setRecentChatFolderEnabled(false, accountPeerId: self.context.account.peerId.toInt64(), filterId: id) // MARK: NAGRAM — 清理本地最近文件夹状态
                                     if self.chatListDisplayNode.mainContainerNode.currentItemNode.chatListFilter?.id == id {
                                         self.chatListDisplayNode.mainContainerNode.switchToFilter(id: .all, completion: {
                                         })
@@ -4735,12 +4958,8 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
     public private(set) var isSearchActive: Bool = false
     
     public func activateSearch(filter: ChatListSearchFilter, query: String? = nil) {
-        self.activateSearchInternal(isFromTabBar: false, filter: filter, query: query)
-    }
-    
-    public func activateSearchInternal(isFromTabBar: Bool, filter: ChatListSearchFilter, query: String? = nil) {
         var searchContentNode: NavigationBarSearchContentNode?
-        if !isFromTabBar, let navigationBarView = self.chatListDisplayNode.navigationBarView.view as? ChatListNavigationBar.View {
+        if let navigationBarView = self.chatListDisplayNode.navigationBarView.view as? ChatListNavigationBar.View {
             searchContentNode = navigationBarView.searchContentNode
         }
         
@@ -4783,9 +5002,20 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                 let (_, _) = await combineLatest(self.chatListDisplayNode.mainContainerNode.currentItemNode.contentsReady |> take(1), self.context.account.postbox.tailChatListView(groupId: .root, count: 16, summaryComponents: ChatListEntrySummaryComponents(components: [:])) |> take(1)).get()
 
                 do {
-                    let displaySearchFilters = true
+                    // The chat side list searches one chat: no global tabs.
+                    let displaySearchFilters = !self.isSideList
                     
-                    if let filterContainerNodeAndActivate = await self.chatListDisplayNode.activateSearch(placeholderNode: searchContentNode?.placeholderNode, displaySearchFilters: displaySearchFilters, hasDownloads: self.hasDownloads, initialFilter: filter, navigationController: self.navigationController as? NavigationController, searchBarIsExternal: searchContentNode == nil) {
+                    // MARK: NAGRAM
+                    var searchContentNode = searchContentNode
+                    let nagramUseTabBarSearch = searchContentNode == nil && self.nagramCanActivateTabBarSearch?() == true
+                    if !nagramUseTabBarSearch && searchContentNode == nil {
+                        searchContentNode = (self.chatListDisplayNode.navigationBarView.view as? ChatListNavigationBar.View)?.searchContentNode
+                        if searchContentNode == nil {
+                            return
+                        }
+                    }
+
+                    if let filterContainerNodeAndActivate = await self.chatListDisplayNode.activateSearch(placeholderNode: searchContentNode?.placeholderNode, displaySearchFilters: displaySearchFilters, hasDownloads: self.hasDownloads, initialFilter: filter, navigationController: self.navigationController as? NavigationController, searchBarIsExternal: nagramUseTabBarSearch) { // MARK: NAGRAM
                         let activate = filterContainerNodeAndActivate
                         
                         activate(filter != .downloads)
@@ -4797,9 +5027,10 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                     
                     let transition: ContainedViewLayoutTransition = .animated(duration: 0.4, curve: .spring)
                     self.setDisplayNavigationBar(false, transition: transition)
-                    if searchContentNode == nil {
+                    // MARK: NAGRAM
+                    if nagramUseTabBarSearch {
                         self.updateTabBarSearchState(ViewController.TabBarSearchState(isActive: true), transition: transition)
-                        
+
                         if let searchBarNode = self.currentTabBarSearchNode?() as? SearchBarNode {
                             self.chatListDisplayNode.searchDisplayController?.setSearchBar(searchBarNode)
                             searchBarNode.activate()
@@ -4863,8 +5094,8 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
         
         completion?()
         
-        self.updateTabBarSearchState(ViewController.TabBarSearchState(isActive: false), transition: transition)
-        (self.parent as? TabBarController)?.updateIsTabBarHidden(SGSimpleSettings.shared.hideTabBar ? true : false, transition: transition)
+        self.updateTabBarSearchState(ViewController.TabBarSearchState(isActive: false), transition: transition) // MARK: NAGRAM
+        (self.parent as? TabBarController)?.updateIsTabBarHidden(NagramSettings.shared.hideTabBar ? true : false, transition: transition) // MARK: NAGRAM — 搜索关闭恢复时保持 hideTabBar
         
         self.isSearchActive = false
         if let navigationController = self.navigationController as? NavigationController {
@@ -5016,8 +5247,8 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                 signal = self.context.engine.messages.togglePeersUnreadMarkInteractively(peerIds: Array(peerIds), setToValue: false)
             } else if case let .chatList(groupId) = self.chatListDisplayNode.effectiveContainerNode.location {
                 let filterPredicate: ChatListFilterPredicate?
-                if let filter = self.chatListDisplayNode.effectiveContainerNode.currentItemNode.chatListFilter, case let .filter(_, _, _, data) = filter {
-                    filterPredicate = chatListFilterPredicate(filter: data, accountPeerId: self.context.account.peerId)
+                if let filter = self.chatListDisplayNode.effectiveContainerNode.currentItemNode.chatListFilter, case let .filter(filterId, _, _, data) = filter {
+                    filterPredicate = chatListFilterPredicate(filter: data, accountPeerId: self.context.account.peerId, includeRecentPeerIds: nagramChatListFilterRecentPeerIds(accountPeerId: self.context.account.peerId, filterId: filterId)) // MARK: NAGRAM
                 } else {
                     filterPredicate = nil
                 }
@@ -5355,6 +5586,10 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                     switch result {
                     case .joined:
                         didJoin = true
+                        // MARK: NAGRAM
+                        nagramPresentFolderPickerAfterJoining(context: self.context, peerId: peerId, present: { [weak self] controller in
+                            self?.present(controller, in: .window(.root))
+                        })
                     case let .webView(webView):
                         let _ = (self.context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId))
                         |> deliverOnMainQueue).startStandalone(next: { [weak self] peer in
@@ -5406,7 +5641,11 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                     if !didJoin {
                         return
                     }
-                    Queue.mainQueue().after(0.5) {
+                    Queue.mainQueue().after(0.5) { [weak self] in
+                        guard let self else {
+                            return
+                        }
+
                         let _ = (self.context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId))
                         |> deliverOnMainQueue).startStandalone(next: { [weak self] peer in
                             guard let self, let peer = peer?._asPeer() else {
@@ -5520,13 +5759,13 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
             if case let .user(user) = chatPeer, user.botInfo == nil, canRemoveGlobally {
                 strongSelf.maybeAskForPeerChatRemoval(peer: peer, joined: joined, completion: { _ in }, removed: {})
             } else {
-                let actionSheet = ActionSheetController(presentationData: strongSelf.presentationData)
-                var items: [ActionSheetItem] = []
+                var actions: [AlertScreen.Action] = []
                 var canClear = true
                 var canStop = false
                 var canRemoveGlobally = false
                 
                 var deleteTitle = strongSelf.presentationData.strings.Common_Delete
+                var alertTitle = strongSelf.presentationData.strings.ChatList_DeleteChat
                 if case let .channel(channel) = chatPeer {
                     if channel.isMonoForum {
                         canClear = false
@@ -5535,8 +5774,10 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                         if case .broadcast = channel.info {
                             canClear = false
                             deleteTitle = strongSelf.presentationData.strings.Channel_LeaveChannel
+                            alertTitle = strongSelf.presentationData.strings.Channel_LeaveChannel
                         } else {
                             deleteTitle = strongSelf.presentationData.strings.Group_DeleteGroup
+                            alertTitle = strongSelf.presentationData.strings.Group_DeleteGroup
                         }
                         if strongSelf.canDeletePeerGloballyAsCreator(mainPeer) {
                             canRemoveGlobally = true
@@ -5546,6 +5787,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                         }
                     }
                 } else if case .legacyGroup = chatPeer {
+                    alertTitle = strongSelf.presentationData.strings.Group_DeleteGroup
                     if strongSelf.canDeletePeerGloballyAsCreator(mainPeer) {
                         canRemoveGlobally = true
                     }
@@ -5574,12 +5816,11 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                     break
                 }
                 
+                let alertAction: DeleteChatPeerAction
                 if canRemoveGlobally && isGroupOrChannel {
-                    items.append(DeleteChatPeerActionSheetItem(context: strongSelf.context, peer: mainPeer, chatPeer: chatPeer, action: .deleteAndLeave, strings: strongSelf.presentationData.strings, nameDisplayOrder: strongSelf.presentationData.nameDisplayOrder))
+                    alertAction = .deleteAndLeave
                     
-                    items.append(ActionSheetButtonItem(title: strongSelf.presentationData.strings.ChatList_DeleteForCurrentUser, color: .destructive, action: { [weak self, weak actionSheet] in
-                        actionSheet?.dismissAnimated()
-                        
+                    actions.append(AlertScreen.Action(title: strongSelf.presentationData.strings.ChatList_DeleteForCurrentUser, type: .destructive, action: {
                         let proceed = {
                             self?.schedulePeerChatRemoval(peer: peer, type: .forLocalPeer, deleteGloballyIfPossible: false, completion: {
                             })
@@ -5622,8 +5863,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                         deleteForAllText = strongSelf.presentationData.strings.ChatList_DeleteForAllMembers
                     }
                     
-                    items.append(ActionSheetButtonItem(title: deleteForAllText, color: .destructive, action: { [weak actionSheet] in
-                        actionSheet?.dismissAnimated()
+                    actions.append(AlertScreen.Action(title: deleteForAllText, type: .destructive, action: {
                         guard let strongSelf = self else {
                             return
                         }
@@ -5645,12 +5885,10 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                         ], parseMarkdown: true), in: .window(.root))
                     }))
                 } else {
-                    items.append(DeleteChatPeerActionSheetItem(context: strongSelf.context, peer: mainPeer, chatPeer: chatPeer, action: .delete, strings: strongSelf.presentationData.strings, nameDisplayOrder: strongSelf.presentationData.nameDisplayOrder))
+                    alertAction = .delete
                     
                     if canStop {
-                        items.append(ActionSheetButtonItem(title: strongSelf.presentationData.strings.DialogList_DeleteBotConversationConfirmation, color: .destructive, action: { [weak actionSheet] in
-                            actionSheet?.dismissAnimated()
-                            
+                        actions.append(AlertScreen.Action(title: strongSelf.presentationData.strings.DialogList_DeleteBotConversationConfirmation, type: .destructive, action: {
                             if let strongSelf = self {
                                 strongSelf.maybeAskForPeerChatRemoval(peer: peer, completion: { _ in
                                 }, removed: {
@@ -5708,9 +5946,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                             }), in: .current)
                         }
                         
-                        items.append(ActionSheetButtonItem(title: canStop ? strongSelf.presentationData.strings.DialogList_DeleteBotClearHistory : strongSelf.presentationData.strings.DialogList_ClearHistoryConfirmation, color: .accent, action: { [weak actionSheet] in
-                            actionSheet?.dismissAnimated()
-                            
+                        actions.append(AlertScreen.Action(title: canStop ? strongSelf.presentationData.strings.DialogList_DeleteBotClearHistory : strongSelf.presentationData.strings.DialogList_ClearHistoryConfirmation, action: {
                             guard let strongSelf = self else {
                                 return
                             }
@@ -5719,36 +5955,22 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                                 beginClear(.forEveryone)
                             } else {
                                 if canRemoveGlobally {
-                                    let actionSheet = ActionSheetController(presentationData: strongSelf.presentationData)
-                                    var items: [ActionSheetItem] = []
-                                                                
-                                    items.append(DeleteChatPeerActionSheetItem(context: strongSelf.context, peer: mainPeer, chatPeer: chatPeer, action: .clearHistory(canClearCache: false), strings: strongSelf.presentationData.strings, nameDisplayOrder: strongSelf.presentationData.nameDisplayOrder))
-                                    
+                                    var clearActions: [AlertScreen.Action] = []
                                     if joined || mainPeer.isDeleted {
-                                        items.append(ActionSheetButtonItem(title: strongSelf.presentationData.strings.Common_Delete, color: .destructive, action: { [weak actionSheet] in
+                                        clearActions.append(AlertScreen.Action(title: strongSelf.presentationData.strings.Common_Delete, type: .destructive, action: {
                                             beginClear(.forEveryone)
-                                            actionSheet?.dismissAnimated()
                                         }))
                                     } else {
-                                        items.append(ActionSheetButtonItem(title: strongSelf.presentationData.strings.ChatList_DeleteForCurrentUser, color: .destructive, action: { [weak actionSheet] in
+                                        clearActions.append(AlertScreen.Action(title: strongSelf.presentationData.strings.ChatList_DeleteForCurrentUser, type: .destructive, action: {
                                             beginClear(.forLocalPeer)
-                                            actionSheet?.dismissAnimated()
                                         }))
-                                        items.append(ActionSheetButtonItem(title: strongSelf.presentationData.strings.ChatList_DeleteForEveryone(mainPeer.compactDisplayTitle).string, color: .destructive, action: { [weak actionSheet] in
+                                        clearActions.append(AlertScreen.Action(title: strongSelf.presentationData.strings.ChatList_DeleteForEveryone(mainPeer.compactDisplayTitle).string, type: .destructive, action: {
                                             beginClear(.forEveryone)
-                                            actionSheet?.dismissAnimated()
                                         }))
                                     }
+                                    clearActions.append(AlertScreen.Action(title: strongSelf.presentationData.strings.Common_Cancel))
                                     
-                                    actionSheet.setItemGroups([
-                                        ActionSheetItemGroup(items: items),
-                                        ActionSheetItemGroup(items: [
-                                            ActionSheetButtonItem(title: strongSelf.presentationData.strings.Common_Cancel, color: .accent, font: .bold, action: { [weak actionSheet] in
-                                                actionSheet?.dismissAnimated()
-                                            })
-                                        ])
-                                    ])
-                                    strongSelf.present(actionSheet, in: .window(.root))
+                                    strongSelf.present(deleteChatPeerAlertScreen(context: strongSelf.context, peer: mainPeer, chatPeer: chatPeer, action: .clearHistory(canClearCache: false), actions: clearActions), in: .window(.root))
                                 } else {
                                     strongSelf.present(textAlertController(context: strongSelf.context, title: strongSelf.presentationData.strings.ChatList_DeleteSavedMessagesConfirmationTitle, text: strongSelf.presentationData.strings.ChatList_DeleteSavedMessagesConfirmationText, actions: [
                                         TextAlertAction(type: .genericAction, title: strongSelf.presentationData.strings.Common_Cancel, action: {
@@ -5763,8 +5985,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                     }
                     
                     if case .secretChat = chatPeer {
-                        items.append(ActionSheetButtonItem(title: strongSelf.presentationData.strings.ChatList_DeleteForEveryone(mainPeer.compactDisplayTitle).string, color: .destructive, action: { [weak actionSheet] in
-                            actionSheet?.dismissAnimated()
+                        actions.append(AlertScreen.Action(title: strongSelf.presentationData.strings.ChatList_DeleteForEveryone(mainPeer.compactDisplayTitle).string, type: .destructive, action: {
                             guard let strongSelf = self else {
                                 return
                             }
@@ -5772,8 +5993,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                             })
                         }))
                     } else if !canStop {
-                        items.append(ActionSheetButtonItem(title: deleteTitle, color: .destructive, action: { [weak actionSheet] in
-                            actionSheet?.dismissAnimated()
+                        actions.append(AlertScreen.Action(title: deleteTitle, type: .destructive, action: {
                             guard let strongSelf = self else {
                                 return
                             }
@@ -5787,13 +6007,9 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                             }
                             
                             if canRemoveGlobally && isGroupOrChannel {
-                                let actionSheet = ActionSheetController(presentationData: strongSelf.presentationData)
-                                var items: [ActionSheetItem] = []
+                                var leaveActions: [AlertScreen.Action] = []
                                 
-                                items.append(DeleteChatPeerActionSheetItem(context: strongSelf.context, peer: mainPeer, chatPeer: chatPeer, action: .deleteAndLeave, strings: strongSelf.presentationData.strings, nameDisplayOrder: strongSelf.presentationData.nameDisplayOrder))
-                                
-                                items.append(ActionSheetButtonItem(title: strongSelf.presentationData.strings.ChatList_DeleteForCurrentUser, color: .destructive, action: { [weak actionSheet] in
-                                    actionSheet?.dismissAnimated()
+                                leaveActions.append(AlertScreen.Action(title: strongSelf.presentationData.strings.ChatList_DeleteForCurrentUser, type: .destructive, action: {
                                     self?.schedulePeerChatRemoval(peer: peer, type: .forLocalPeer, deleteGloballyIfPossible: false, completion: {
                                     })
                                 }))
@@ -5805,8 +6021,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                                     deleteForAllText = strongSelf.presentationData.strings.ChatList_DeleteForAllMembers
                                 }
                                 
-                                items.append(ActionSheetButtonItem(title: deleteForAllText, color: .destructive, action: { [weak actionSheet] in
-                                    actionSheet?.dismissAnimated()
+                                leaveActions.append(AlertScreen.Action(title: deleteForAllText, type: .destructive, action: {
                                     guard let strongSelf = self else {
                                         return
                                     }
@@ -5827,53 +6042,36 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                                         })
                                     ], parseMarkdown: true), in: .window(.root))
                                 }))
-                                    
-                                actionSheet.setItemGroups([
-                                    ActionSheetItemGroup(items: items),
-                                    ActionSheetItemGroup(items: [
-                                        ActionSheetButtonItem(title: strongSelf.presentationData.strings.Common_Cancel, color: .accent, font: .bold, action: { [weak actionSheet] in
-                                            actionSheet?.dismissAnimated()
-                                        })
-                                    ])
-                                ])
-                                strongSelf.present(actionSheet, in: .window(.root))
+                                
+                                leaveActions.append(AlertScreen.Action(title: strongSelf.presentationData.strings.Common_Cancel))
+                                
+                                strongSelf.present(deleteChatPeerAlertScreen(context: strongSelf.context, peer: mainPeer, chatPeer: chatPeer, action: .deleteAndLeave, title: alertTitle, actions: leaveActions), in: .window(.root))
                             } else {
                                 strongSelf.maybeAskForPeerChatRemoval(peer: peer, completion: { _ in }, removed: {})
                             }
                         }))
                     }
                 }
-            
-                actionSheet.setItemGroups([ActionSheetItemGroup(items: items),
-                        ActionSheetItemGroup(items: [
-                        ActionSheetButtonItem(title: strongSelf.presentationData.strings.Common_Cancel, color: .accent, font: .bold, action: { [weak actionSheet] in
-                            actionSheet?.dismissAnimated()
-                        })
-                    ])
-                ])
-                strongSelf.present(actionSheet, in: .window(.root))
+                
+                actions.append(AlertScreen.Action(title: strongSelf.presentationData.strings.Common_Cancel))
+                
+                strongSelf.present(deleteChatPeerAlertScreen(context: strongSelf.context, peer: mainPeer, chatPeer: chatPeer, action: alertAction, title: alertTitle, actions: actions), in: .window(.root))
             }
         })
     }
     
     func deletePeerThread(peerId: EnginePeer.Id, threadId: Int64) {
-        let actionSheet = ActionSheetController(presentationData: self.presentationData)
-        var items: [ActionSheetItem] = []
-        
-        items.append(ActionSheetTextItem(title: self.presentationData.strings.ChatList_DeleteTopicConfirmationText, parseMarkdown: true))
-        items.append(ActionSheetButtonItem(title: self.presentationData.strings.ChatList_DeleteTopicConfirmationAction, color: .destructive, action: { [weak self, weak actionSheet] in
-            actionSheet?.dismissAnimated()
-            self?.commitDeletePeerThread(peerId: peerId, threadId: threadId, completion: {})
-        }))
-        
-        actionSheet.setItemGroups([ActionSheetItemGroup(items: items),
-                ActionSheetItemGroup(items: [
-                ActionSheetButtonItem(title: self.presentationData.strings.Common_Cancel, color: .accent, font: .bold, action: { [weak actionSheet] in
-                    actionSheet?.dismissAnimated()
+        let alertScreen = AlertScreen(
+            context: self.context,
+            text: self.presentationData.strings.ChatList_DeleteTopicConfirmationText,
+            actions: [
+                AlertScreen.Action(title: self.presentationData.strings.Common_Cancel),
+                AlertScreen.Action(title: self.presentationData.strings.ChatList_DeleteTopicConfirmationAction, type: .defaultDestructive, action: { [weak self] in
+                    self?.commitDeletePeerThread(peerId: peerId, threadId: threadId, completion: {})
                 })
-            ])
-        ])
-        self.present(actionSheet, in: .window(.root))
+            ]
+        )
+        self.present(alertScreen, in: .window(.root))
     }
     
     func selectPeerThread(peerId: EnginePeer.Id, threadId: Int64) {
@@ -6363,6 +6561,82 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
     }
     
     override public func tabBarItemContextAction(sourceView: ContextExtractedContentContainingView, gesture: ContextGesture) {
+        // MARK: NAGRAM — 长按 Chats tab 显示最近会话
+        if NagramSettings.shared.recentChatsEnabled && !NagramSettings.shared.recentChatIds(accountPeerId: self.context.account.peerId.toInt64(), limit: 1).isEmpty {
+            self.displayNagramRecentChatsMenu(sourceView: sourceView, gesture: gesture, fallback: { [weak self, weak sourceView] in
+                guard let self, let sourceView else {
+                    return
+                }
+                self.displayChatListTabBarContextMenu(sourceView: sourceView, gesture: gesture)
+            })
+            return
+        }
+        
+        self.displayChatListTabBarContextMenu(sourceView: sourceView, gesture: gesture)
+    }
+    
+    private func displayNagramRecentChatsMenu(sourceView: ContextExtractedContentContainingView, gesture: ContextGesture, fallback: @escaping () -> Void) {
+        let peerIds = NagramSettings.shared.recentChatIds(accountPeerId: self.context.account.peerId.toInt64(), limit: 25).map { EnginePeer.Id($0) }
+        guard !peerIds.isEmpty else {
+            fallback()
+            return
+        }
+        
+        let peerMap = EngineDataMap(
+            Set(peerIds).map(TelegramEngine.EngineData.Item.Peer.Peer.init)
+        )
+        let _ = (self.context.engine.data.get(
+            peerMap
+        )
+        |> deliverOnMainQueue).startStandalone(next: { [weak self, weak sourceView] peerMap in
+            guard let self, let sourceView else {
+                return
+            }
+            
+            var items: [ContextMenuItem] = []
+            
+            for peerId in peerIds {
+                guard let maybePeer = peerMap[peerId], let peer = maybePeer else {
+                    continue
+                }
+                
+                let isSavedMessages = peer.id == self.context.account.peerId
+                let title: String
+                if isSavedMessages {
+                    title = self.presentationData.strings.DialogList_SavedMessages
+                } else {
+                    title = peer.displayTitle(strings: self.presentationData.strings, displayOrder: self.presentationData.nameDisplayOrder)
+                }
+                
+                items.append(.action(ContextMenuActionItem(text: title, icon: { _ in
+                    return nil
+                }, action: { [weak self] _, f in
+                    f(.default)
+                    
+                    guard let self, let navigationController = self.navigationController as? NavigationController else {
+                        return
+                    }
+                    
+                    self.context.sharedContext.navigateToChatController(NavigateToChatControllerParams(
+                        navigationController: navigationController,
+                        context: self.context,
+                        chatLocation: .peer(peer),
+                        animated: true
+                    ))
+                })))
+            }
+            
+            if items.isEmpty {
+                fallback()
+                return
+            }
+            
+            let controller = makeContextController(context: self.context, presentationData: self.presentationData, source: .reference(ChatListTabBarContextReferenceContentSource(controller: self, sourceView: sourceView)), items: .single(ContextController.Items(content: .list(items))), recognizer: nil, gesture: gesture)
+            self.context.sharedContext.mainWindow?.presentInGlobalOverlay(controller)
+        })
+    }
+    
+    private func displayChatListTabBarContextMenu(sourceView: ContextExtractedContentContainingView, gesture: ContextGesture) {
         let _ = (combineLatest(queue: .mainQueue(),
             self.context.engine.peers.currentChatListFilters(),
             chatListFilterItems(context: self.context)
@@ -6384,9 +6658,17 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
             let _ = strongSelf.context.engine.peers.markChatListFeaturedFiltersAsSeen().startStandalone()
             let (_, filterItems) = filterItemsAndTotalCount
             
+            // The list keeps an .allChats entry (the server's dialogFilterDefault) without any folders
+            let hasFolders = presetList.contains(where: { filter in
+                if case .filter = filter {
+                    return true
+                }
+                return false
+            })
+            
             var items: [ContextMenuItem] = []
-            items.append(.action(ContextMenuActionItem(text: presetList.isEmpty ? strongSelf.presentationData.strings.ChatList_AddFolder : strongSelf.presentationData.strings.ChatList_EditFolders, icon: { theme in
-                return generateTintedImage(image: UIImage(bundleImageName: presetList.isEmpty ? "Chat/Context Menu/Add" : "Chat/Context Menu/ItemList"), color: theme.contextMenu.primaryColor)
+            items.append(.action(ContextMenuActionItem(text: hasFolders ? strongSelf.presentationData.strings.ChatList_EditFolders : strongSelf.presentationData.strings.ChatList_AddFolder, icon: { theme in
+                return generateTintedImage(image: UIImage(bundleImageName: hasFolders ? "Chat/Context Menu/EditFolder" : "Chat/Context Menu/Add"), color: theme.contextMenu.primaryColor)
             }, action: { c, f in
                 c?.dismiss(completion: {
                     guard let strongSelf = self else {
@@ -6397,8 +6679,10 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
             })))
             
             if strongSelf.chatListDisplayNode.effectiveContainerNode.currentItemNode.chatListFilter != nil {
+                items.append(.separator)
+                
                 items.append(.action(ContextMenuActionItem(text: strongSelf.presentationData.strings.ChatList_FolderAllChats, icon: { theme in
-                    return nil
+                    return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Chats"), color: theme.contextMenu.primaryColor)
                 }, action: { c, f in
                     f(.dismissWithoutContent)
                     guard let strongSelf = self else {
@@ -6408,10 +6692,11 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                 })))
             }
             
-            if !presetList.isEmpty {
-                if presetList.count > 1 {
+            if hasFolders {
+                if strongSelf.chatListDisplayNode.effectiveContainerNode.currentItemNode.chatListFilter == nil {
                     items.append(.separator)
                 }
+                
                 var filterCount = 0
                 for case let .filter(id, title, _, data) in presetList {
                     let filterType = chatListFilterType(data)
@@ -6485,7 +6770,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
     }
 
     override public func tabBarActivateSearch() {
-        self.activateSearchInternal(isFromTabBar: true, filter: .chats, query: nil)
+        self.activateSearch(filter: .chats, query: nil, skipScrolling: false, searchContentNode: nil) // MARK: NAGRAM
     }
 
     override public func tabBarDeactivateSearch() {
@@ -6690,6 +6975,9 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
         return self.storyCameraTransitionInCoordinator != nil
     }
     func storyCameraPanGestureChanged(transitionFraction: CGFloat) {
+        if NagramSettings.shared.disableStoryCameraSwipeEffective { // MARK: NAGRAM — 总开关或独立开关禁止滑动录制动态
+            return
+        }
         guard let rootController = self.context.sharedContext.mainWindow?.viewController as? TelegramRootControllerInterface else {
             return
         }
@@ -6730,12 +7018,17 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
     
     func storyCameraPanGestureEnded(transitionFraction: CGFloat, velocity: CGFloat) {
         if let coordinator = self.storyCameraTransitionInCoordinator {
-            coordinator.completeWithTransitionProgressAndVelocity(transitionFraction, velocity)
+            // MARK: NAGRAM — 手势途中关闭录制入口时取消相机转场。
+            let disabled = NagramSettings.shared.disableStoryCameraSwipeEffective
+            coordinator.completeWithTransitionProgressAndVelocity(disabled ? 0.0 : transitionFraction, disabled ? 0.0 : velocity)
             self.storyCameraTransitionInCoordinator = nil
         }
     }
     
     var isStoryPostingAvailable: Bool {
+        if NagramSettings.shared.disableStoryCameraSwipeEffective { // MARK: NAGRAM — 仅影响录制手势，保留发布按钮
+            return false
+        }
         guard !self.context.isFrozen else {
             return false
         }
@@ -6765,7 +7058,7 @@ private final class ChatListTabBarContextReferenceContentSource: ContextReferenc
     func transitionInfo() -> ContextControllerReferenceViewInfo? {
         return ContextControllerReferenceViewInfo(
             referenceView: self.sourceView.contentView,
-            contentAreaInScreenSpace: UIScreen.main.bounds,
+            contentAreaInScreenSpace: mainWindowScreenBounds,
             actionsPosition: .top
         )
     }
@@ -6786,7 +7079,7 @@ private final class ChatListHeaderBarContextReferenceContentSource: ContextRefer
     func transitionInfo() -> ContextControllerReferenceViewInfo? {
         return ContextControllerReferenceViewInfo(
             referenceView: self.sourceView.contentView,
-            contentAreaInScreenSpace: UIScreen.main.bounds,
+            contentAreaInScreenSpace: mainWindowScreenBounds,
             actionsPosition: .bottom
         )
     }
@@ -6810,14 +7103,14 @@ private final class ChatListHeaderBarContextExtractedContentSource: ContextExtra
     
     func takeView() -> ContextControllerTakeViewInfo? {
         if let sourceNode = self.sourceNode {
-            return ContextControllerTakeViewInfo(containingItem: .node(sourceNode), contentAreaInScreenSpace: UIScreen.main.bounds)
+            return ContextControllerTakeViewInfo(containingItem: .node(sourceNode), contentAreaInScreenSpace: mainWindowScreenBounds)
         } else {
-            return ContextControllerTakeViewInfo(containingItem: .view(self.sourceView!), contentAreaInScreenSpace: UIScreen.main.bounds)
+            return ContextControllerTakeViewInfo(containingItem: .view(self.sourceView!), contentAreaInScreenSpace: mainWindowScreenBounds)
         }
     }
     
     func putBack() -> ContextControllerPutBackViewInfo? {
-        return ContextControllerPutBackViewInfo(contentAreaInScreenSpace: UIScreen.main.bounds)
+        return ContextControllerPutBackViewInfo(contentAreaInScreenSpace: mainWindowScreenBounds)
     }
 }
 
@@ -6831,7 +7124,7 @@ private final class ChatListContextLocationContentSource: ContextLocationContent
     }
     
     func transitionInfo() -> ContextControllerLocationViewInfo? {
-        return ContextControllerLocationViewInfo(location: self.location, contentAreaInScreenSpace: UIScreen.main.bounds)
+        return ContextControllerLocationViewInfo(location: self.location, contentAreaInScreenSpace: mainWindowScreenBounds)
     }
 }
 
@@ -6845,8 +7138,19 @@ private final class HeaderContextReferenceContentSource: ContextReferenceContent
     }
 
     func transitionInfo() -> ContextControllerReferenceViewInfo? {
-        return ContextControllerReferenceViewInfo(referenceView: self.sourceView, contentAreaInScreenSpace: UIScreen.main.bounds)
+        return ContextControllerReferenceViewInfo(referenceView: self.sourceView, contentAreaInScreenSpace: mainWindowScreenBounds)
     }
+}
+
+/// iPhone Duo: titles, menu icons and overflow priorities of the chat list's header buttons in the
+/// side column (spec 2026-10-06): compose stays longest, then proxy (it shows status), then story.
+private func chatListHeaderOverflowInfo(strings: PresentationStrings) -> [AnyHashable: NavigationBarComponent.OverflowInfo] {
+    return [
+        "compose": NavigationBarComponent.OverflowInfo(title: strings.Compose_NewMessage, iconName: "Chat List/ComposeIcon", priority: 3),
+        "proxy": NavigationBarComponent.OverflowInfo(title: strings.SocksProxySetup_Title, iconName: "Chat List/ProxyShieldIcon", priority: 2),
+        "story": NavigationBarComponent.OverflowInfo(title: strings.StoryFeed_AddStory, iconName: "Chat List/AddStoryIcon", priority: 1),
+        "more": NavigationBarComponent.OverflowInfo(title: strings.Common_More, iconName: nil, priority: nil)
+    ]
 }
 
 private final class ChatListLocationContext {
@@ -6863,19 +7167,19 @@ private final class ChatListLocationContext {
     private(set) var chatTitleComponent: ChatTitleComponent?
     private(set) var chatListTitle: NetworkStatusTitle?
     
-    var leftButton: AnyComponentWithIdentity<NavigationButtonComponentEnvironment>?
-    var rightButton: AnyComponentWithIdentity<NavigationButtonComponentEnvironment>?
-    var settingsButton: AnyComponentWithIdentity<NavigationButtonComponentEnvironment>?
-    var proxyButton: AnyComponentWithIdentity<NavigationButtonComponentEnvironment>?
-    var storyButton: AnyComponentWithIdentity<NavigationButtonComponentEnvironment>?
+    var leftButton: NavigationBarComponent.Button?
+    var rightButton: NavigationBarComponent.Button?
+    var proxyButton: NavigationBarComponent.Button?
+    var storyButton: NavigationBarComponent.Button?
+    var settingsButton: NavigationBarComponent.Button? // MARK: NAGRAM — hideTabBar 时的 header 设置入口
     
-    var rightButtons: [AnyComponentWithIdentity<NavigationButtonComponentEnvironment>] {
-        var result: [AnyComponentWithIdentity<NavigationButtonComponentEnvironment>] = []
-        if let settingsButton = self.settingsButton {
-            result.append(settingsButton)
-        }
+    var rightButtons: [NavigationBarComponent.Button] {
+        var result: [NavigationBarComponent.Button] = []
         if let rightButton = self.rightButton {
             result.append(rightButton)
+        }
+        if let settingsButton = self.settingsButton { // MARK: NAGRAM
+            result.append(settingsButton)
         }
         if let storyButton = self.storyButton {
             result.append(storyButton)
@@ -6892,6 +7196,14 @@ private final class ChatListLocationContext {
     
     private var didSetReady: Bool = false
     let ready = Promise<Bool>()
+    
+    /// Whether the screen is in a window (a screen being pushed is not, until the push starts).
+    private var parentIsShown: Bool {
+        guard let parentController = self.parentController, parentController.isViewLoaded else {
+            return false
+        }
+        return parentController.view.window != nil
+    }
     
     private var stateDisposable: Disposable?
     
@@ -6919,9 +7231,6 @@ private final class ChatListLocationContext {
         |> distinctUntilChanged(isEqual: { lhs, rhs in
             return lhs == rhs
         })
-        
-        // MARK: Swiftgram
-        let hideStoriesSignal = sgSimpleSettingsBoolSignal(.hideStories, defaultValue: false)
         
         let passcode = context.sharedContext.accountManager.accessChallengeData()
         |> map { view -> (Bool, Bool) in
@@ -6993,7 +7302,6 @@ private final class ChatListLocationContext {
         case .chatList:
             if !hideNetworkActivityStatus {
                 self.titleDisposable = combineLatest(queue: .mainQueue(),
-                    hideStoriesSignal,
                     networkAndLoading,
                     hasProxy,
                     passcode,
@@ -7001,14 +7309,15 @@ private final class ChatListLocationContext {
                     isReorderingTabs,
                     peerStatus,
                     parentController.updatedPresentationData.1,
-                    storyPostingAvailable
-                ).startStrict(next: { [weak self] hideStories, networkAndLoading, proxy, passcode, stateAndFilterId, isReorderingTabs, peerStatus, presentationData, storyPostingAvailable in
+                    // MARK: NAGRAM — 合并 Nagram 设置 signal，使 header 入口显隐即时重算。
+                    combineLatest(storyPostingAvailable, nagramBoolSignal("nagram.hideStories", defaultValue: false), nagramBottomBarSettingsSignal(), combineLatest(nagramBoolSignal("nagram.hideChatListComposeButton", defaultValue: false), nagramBoolSignal("nagram.hideChatListEditButton", defaultValue: false), nagramBoolSignal("nagram.hideChatListSettingsButton", defaultValue: false)), nagramStringSignal("nagram.chatListTitle", defaultValue: ""))
+                ).startStrict(next: { [weak self] networkAndLoading, proxy, passcode, stateAndFilterId, isReorderingTabs, peerStatus, presentationData, storyPostingAvailableAndHideStories in
                     guard let self else {
                         return
                     }
-                    
+                    let storyPostingAvailable = storyPostingAvailableAndHideStories.0
+
                     self.updateChatList(
-                        hideStories: hideStories,
                         networkState: networkAndLoading.0,
                         localLoading: networkAndLoading.1,
                         proxy: proxy,
@@ -7068,21 +7377,73 @@ private final class ChatListLocationContext {
                 peerView.get(),
                 onlineMemberCount,
                 containerNode.currentItemState,
-                parentController.updatedPresentationData.1
+                parentController.updatedPresentationData.1,
+                nagramPeerRemarkSignal(engine: context.engine, accountPeerId: context.account.peerId, peerId: peerId) // MARK: NAGRAM
             )
-            |> deliverOnMainQueue).startStrict(next: { [weak self] peerView, onlineMemberCount, stateAndFilterId, presentationData in
+            |> deliverOnMainQueue).startStrict(next: { [weak self] peerView, onlineMemberCount, stateAndFilterId, presentationData, peerRemark in
                 guard let self else {
                     return
                 }
                 self.updateForum(
                     peerId: peerId,
                     peerView: peerView,
+                    peerRemark: peerRemark, // MARK: NAGRAM
                     onlineMemberCount: onlineMemberCount,
                     stateAndFilterId: stateAndFilterId,
                     presentationData: presentationData
                 )
             })
-        case .savedMessagesChats:
+        case let .savedMessagesChats(peerId):
+            // Pushed screens show this list inside the profile; the chat side list hosts it bare, so it titles itself.
+            self.titleDisposable = (combineLatest(queue: Queue.mainQueue(),
+                context.account.viewTracker.peerView(peerId),
+                parentController.updatedPresentationData.1,
+                nagramPeerRemarksSignal(accountPeerId: context.account.peerId.toInt64()) // MARK: NAGRAM
+            )
+            |> deliverOnMainQueue).startStrict(next: { [weak self] peerView, presentationData, peerRemarks in
+                guard let self else {
+                    return
+                }
+                let isSavedMessages = peerId == self.context.account.peerId
+                // A channel's direct messages show as the channel: its avatar and its title.
+                var mainPeer = peerView.peers[peerId].flatMap(EnginePeer.init)
+                if let channel = peerView.peers[peerId] as? TelegramChannel, channel.isMonoForum, let linkedMonoforumId = channel.linkedMonoforumId, let linkedPeer = peerView.peers[linkedMonoforumId] {
+                    mainPeer = EnginePeer(linkedPeer)
+                }
+                if let mainPeer {
+                    self.updateSideListAvatarButton(peer: mainPeer, isSavedMessages: isSavedMessages, theme: presentationData.theme)
+                }
+                if !isSavedMessages {
+                    self.leftButton = self.sideListMoreButton()
+                }
+                let customTitle: String?
+                if isSavedMessages {
+                    customTitle = presentationData.strings.Conversation_SavedMessages
+                } else if let mainPeer, mainPeer.id != peerId {
+                    customTitle = mainPeer.nagramPeerRemark(in: peerRemarks) ?? mainPeer.displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder) // MARK: NAGRAM
+                } else {
+                    customTitle = nil
+                }
+                self.chatTitleComponent = ChatTitleComponent(
+                    context: self.context,
+                    theme: presentationData.theme,
+                    preferClearGlass: false,
+                    strings: presentationData.strings,
+                    dateTimeFormat: presentationData.dateTimeFormat,
+                    nameDisplayOrder: presentationData.nameDisplayOrder,
+                    displayBackground: self.parentController?.isSideList ?? false,
+                    content: .peer(peerView: ChatTitleContent.PeerData(peerView: peerView, nagramPeerRemark: mainPeer?.nagramPeerRemark(in: peerRemarks)), customTitle: customTitle, customSubtitle: isSavedMessages ? nil : presentationData.strings.Chat_SideList_DirectMessages, onlineMemberCount: (nil, nil), isScheduledMessages: false, isMuted: nil, customMessageCount: nil, hidePeerStatus: isSavedMessages, isEnabled: true), // MARK: NAGRAM
+                    activities: nil,
+                    networkState: nil,
+                    tapped: { [weak self] in
+                        self?.openSideListProfile()
+                    },
+                    longTapped: { [weak self] in
+                        self?.parentController?.activateSearch()
+                    }
+                )
+                self.parentController?.requestLayout(transition: .immediate)
+            })
             self.didSetReady = true
             self.ready.set(.single(true))
         }
@@ -7175,7 +7536,7 @@ private final class ChatListLocationContext {
                             }
                         }
                     }
-                    toolbar = Toolbar(leftAction: leftAction, rightAction: ToolbarAction(title: presentationData.strings.Common_Delete, isEnabled: options.delete), middleAction: displayArchive ? ToolbarAction(title: presentationData.strings.ChatList_ArchiveAction, isEnabled: archiveEnabled) : nil)
+                    toolbar = Toolbar(leftAction: leftAction, rightAction: ToolbarAction(title: presentationData.strings.Common_Delete, isEnabled: options.delete, color: .custom(presentationData.theme.actionSheet.destructiveActionTextColor)), middleAction: displayArchive ? ToolbarAction(title: presentationData.strings.ChatList_ArchiveAction, isEnabled: archiveEnabled) : nil)
                 } else if case .forum = strongSelf.location {
                     let leftAction: ToolbarAction
                     switch options.read {
@@ -7184,7 +7545,7 @@ private final class ChatListLocationContext {
                     case let .selective(enabled):
                         leftAction = ToolbarAction(title: presentationData.strings.ChatList_Read, isEnabled: enabled)
                     }
-                    toolbar = Toolbar(leftAction: leftAction, rightAction: ToolbarAction(title: presentationData.strings.Common_Delete, isEnabled: options.delete), middleAction: nil)
+                    toolbar = Toolbar(leftAction: leftAction, rightAction: ToolbarAction(title: presentationData.strings.Common_Delete, isEnabled: options.delete, color: .custom(presentationData.theme.actionSheet.destructiveActionTextColor)), middleAction: nil)
                 } else {
                     let middleAction = ToolbarAction(title: presentationData.strings.ChatList_UnarchiveAction, isEnabled: !peerIds.isEmpty)
                     let leftAction: ToolbarAction
@@ -7194,7 +7555,7 @@ private final class ChatListLocationContext {
                     case let .selective(enabled):
                         leftAction = ToolbarAction(title: presentationData.strings.ChatList_Read, isEnabled: enabled)
                     }
-                    toolbar = Toolbar(leftAction: leftAction, rightAction: ToolbarAction(title: presentationData.strings.Common_Delete, isEnabled: options.delete), middleAction: middleAction)
+                    toolbar = Toolbar(leftAction: leftAction, rightAction: ToolbarAction(title: presentationData.strings.Common_Delete, isEnabled: options.delete, color: .custom(presentationData.theme.actionSheet.destructiveActionTextColor)), middleAction: middleAction)
                 }
             } else if let peerView = peerView, let channel = peerView.peers[peerView.peerId] as? TelegramChannel {
                 switch channel.participationStatus {
@@ -7218,9 +7579,7 @@ private final class ChatListLocationContext {
             }
             var transition: ContainedViewLayoutTransition = .immediate
             let previousToolbar = previousToolbarValue.swap(toolbar)
-            if SGSimpleSettings.shared.hideTabBar {
-                transition = .animated(duration: 0.2, curve: .easeInOut)
-            } else if (previousToolbar == nil) != (toolbar == nil) {
+            if (previousToolbar == nil) != (toolbar == nil) {
                 transition = .animated(duration: 0.4, curve: .spring)
             }
             if strongSelf.toolbar != toolbar {
@@ -7239,7 +7598,6 @@ private final class ChatListLocationContext {
     }
     
     private func updateChatList(
-        hideStories: Bool,
         networkState: AccountNetworkState,
         localLoading: WyGramChatListLoading.Phase,
         proxy: (Bool, Bool),
@@ -7254,7 +7612,9 @@ private final class ChatListLocationContext {
         switch location {
         case let .chatList(groupId):
             if groupId == .root {
-                defaultTitle = presentationData.strings.DialogList_Title
+                // MARK: NAGRAM — 首页布局里的自定义首页标题，留空时用原生标题。
+                let customTitle = NagramSettings.shared.chatListTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                defaultTitle = customTitle.isEmpty ? presentationData.strings.DialogList_Title : customTitle
             } else {
                 defaultTitle = presentationData.strings.ChatList_ArchivedChatsTitle
             }
@@ -7289,12 +7649,12 @@ private final class ChatListLocationContext {
                 self.storyButton = nil
                 self.proxyButton = nil
             }
-            self.leftButton = AnyComponentWithIdentity(id: "done", component: AnyComponent(NavigationButtonComponent(
+            self.leftButton = NavigationBarComponent.Button(id: "done",
                 content: .text(title: presentationData.strings.Common_Done, isBold: true),
-                pressed: { [weak self] _ in
+                action: { [weak self] _ in
                     let _ = self?.parentController?.reorderingDonePressed()
                 }
-            )))
+            )
             
             let (_, connectsViaProxy) = proxy
             
@@ -7319,50 +7679,56 @@ private final class ChatListLocationContext {
                 isRoot = true
                 
                 if isReorderingTabs {
-                    self.rightButton = AnyComponentWithIdentity(id: "done", component: AnyComponent(NavigationButtonComponent(
+                    self.rightButton = NavigationBarComponent.Button(id: "done",
                         content: .text(title: presentationData.strings.Common_Done, isBold: true),
-                        pressed: { [weak self] _ in
+                        action: { [weak self] _ in
                             self?.parentController?.editPressed()
                         }
-                    )))
+                    )
+                } else if NagramSettings.shared.hideChatListComposeButton { // MARK: NAGRAM
+                    self.rightButton = nil
                 } else {
-                    self.rightButton = AnyComponentWithIdentity(id: "compose", component: AnyComponent(NavigationButtonComponent(
+                    self.rightButton = NavigationBarComponent.Button(id: "compose",
                         content: .icon(imageName: "Chat List/ComposeIcon"),
-                        pressed: { [weak self] _ in
+                        // MARK: NAGRAM — keep the compose button on clear glass instead of upstream 13.1.2's accent capsule.
+                        tint: .generic,
+                        action: { [weak self] _ in
                             self?.parentController?.composePressed()
                         }
-                    )))
+                    )
                 }
                 
                 if isReorderingTabs {
-                    self.leftButton = AnyComponentWithIdentity(id: "done", component: AnyComponent(NavigationButtonComponent(
+                    self.leftButton = NavigationBarComponent.Button(id: "done",
                         content: .text(title: presentationData.strings.Common_Done, isBold: true),
-                        pressed: { [weak self] _ in
+                        action: { [weak self] _ in
                             let _ = self?.parentController?.reorderingDonePressed()
                         }
-                    )))
+                    )
                 } else {
                     if stateAndFilterId.state.editing {
-                        self.leftButton = AnyComponentWithIdentity(id: "done", component: AnyComponent(NavigationButtonComponent(
+                        self.leftButton = NavigationBarComponent.Button(id: "done",
                             content: .text(title: presentationData.strings.Common_Done, isBold: true),
-                            pressed: { [weak self] _ in
+                            action: { [weak self] _ in
                                 self?.parentController?.donePressed()
                             }
-                        )))
+                        )
+                    } else if NagramSettings.shared.hideChatListEditButton { // MARK: NAGRAM
+                        self.leftButton = nil
                     } else {
-                        self.leftButton = AnyComponentWithIdentity(id: "edit", component: AnyComponent(NavigationButtonComponent(
+                        self.leftButton = NavigationBarComponent.Button(id: "edit",
                             content: .text(title: presentationData.strings.Common_Edit, isBold: false),
-                            pressed: { [weak self] _ in
+                            action: { [weak self] _ in
                                 self?.parentController?.editPressed()
                             }
-                        )))
+                        )
                     }
                 }
                 
-                if storyPostingAvailable && !hideStories {
-                    self.storyButton = AnyComponentWithIdentity(id: "story", component: AnyComponent(NavigationButtonComponent(
+                if storyPostingAvailable && !NagramSettings.shared.hideStories { // MARK: NAGRAM — 隐藏动态时同步隐藏顶部发布动态按钮
+                    self.storyButton = NavigationBarComponent.Button(id: "story",
                         content: .icon(imageName: "Chat List/AddStoryIcon"),
-                        pressed: { [weak self] _ in
+                        action: { [weak self] sourceView in
                             guard let self, let parentController = self.parentController else {
                                 return
                             }
@@ -7370,41 +7736,35 @@ private final class ChatListLocationContext {
                             if let componentView = parentController.chatListHeaderView(), let storyPeerListView = componentView.storyPeerListView(), storyPeerListView.isLiveStreaming {
                                 parentController.displayContinueLiveStream()
                             } else {
-                                parentController.openStoryCamera(fromList: false)
+                                parentController.openStoryCamera(fromList: false, sourceView: sourceView)
                             }
                         }
-                    )))
+                    )
                 } else {
                     self.storyButton = nil
                 }
-                
-                // MARK: Swiftgram
-                if SGSimpleSettings.shared.hideTabBar {
-                    self.settingsButton = AnyComponentWithIdentity(id: "settings", component: AnyComponent(NavigationButtonComponent(
+                // MARK: NAGRAM — hideTabBar / hide settings tab 时补 header 设置入口,防锁死。
+                if (NagramSettings.shared.hideTabBar || NagramSettings.shared.hideTabBarSettings) && !NagramSettings.shared.hideChatListSettingsButton {
+                    self.settingsButton = NavigationBarComponent.Button(id: "settings",
                         content: .more,
-                        pressed: { [weak self] _ in
+                        action: { [weak self] _ in
                             self?.parentController?.settingsPressed()
                         },
                         contextAction: { [weak self] sourceView, gesture in
-                            guard let self else {
+                            guard let self, let gesture else {
                                 return
                             }
-                            if let rootController = self.context.sharedContext.mainWindow?.viewController as? TelegramRootControllerInterface {
-                                if let accountSettingsController = rootController.accountSettingsController {
-                                    accountSettingsController.tabBarItemContextActionRawUIView(sourceView: sourceView, gesture: gesture)
-                                }
-                            }
+                            self.parentController?.settingsContextAction?(sourceView, gesture)
                         }
-                    )))
+                    )
                 } else {
                     self.settingsButton = nil
                 }
-                
             } else {
                 let parentController = self.parentController
-                self.rightButton = AnyComponentWithIdentity(id: "more", component: AnyComponent(NavigationButtonComponent(
+                self.rightButton = NavigationBarComponent.Button(id: "more",
                     content: .more,
-                    pressed: { [weak parentController] sourceView in
+                    action: { [weak parentController] sourceView in
                         if let primaryContext = parentController?.primaryContext {
                             primaryContext.performMoreAction(sourceView: sourceView)
                         }
@@ -7415,7 +7775,7 @@ private final class ChatListLocationContext {
                         }
                         parentController.openArchiveMoreMenu(sourceView: sourceView, gesture: gesture)
                     }
-                )))
+                )
             }
             
             let (hasProxy, connectsViaProxy) = proxy
@@ -7444,15 +7804,26 @@ private final class ChatListLocationContext {
                     proxyStatus = .available
                 }
                 
-                self.proxyButton = AnyComponentWithIdentity(id: "proxy", component: AnyComponent(NavigationButtonComponent(
-                    content: .proxy(status: proxyStatus),
-                    pressed: { [weak self] _ in
+                // The shield's state for VoiceOver, in the proxy list's own status words.
+                let proxyAccessibilityValue: String
+                switch proxyStatus {
+                case .connecting:
+                    proxyAccessibilityValue = presentationData.strings.SocksProxySetup_ProxyStatusConnecting
+                case .connected:
+                    proxyAccessibilityValue = presentationData.strings.SocksProxySetup_ProxyStatusConnected
+                case .available:
+                    proxyAccessibilityValue = presentationData.strings.SocksProxySetup_TypeNone
+                }
+                self.proxyButton = NavigationBarComponent.Button(id: "proxy",
+                    content: .custom(AnyComponent(ChatListProxyButtonComponent(theme: presentationData.theme, status: proxyStatus))),
+                    action: { [weak self] _ in
                         guard let self, let parentController = self.parentController else {
                             return
                         }
                         (parentController.navigationController as? NavigationController)?.pushViewController(self.context.sharedContext.makeProxySettingsController(context: self.context))
-                    }
-                )))
+                    },
+                    accessibilityValue: proxyAccessibilityValue
+                )
                 
                 titleContent.hasProxy = false
                 titleContent.connectsViaProxy = false
@@ -7488,12 +7859,15 @@ private final class ChatListLocationContext {
             }
         }
         
-        if !self.didSetReady {
+        // The header takes this content before ready lets a push start: a push lifts the header as it is then and holds
+        // it until the push ends. Content for a screen not shown yet is laid out at once.
+        let isFirstUpdate = !self.didSetReady
+        self.parentController?.requestLayout(transition: self.parentIsShown ? .animated(duration: 0.45, curve: .spring) : .immediate)
+        
+        if isFirstUpdate {
             self.didSetReady = true
             self.ready.set(.single(true))
         }
-        
-        self.parentController?.requestLayout(transition: .animated(duration: 0.45, curve: .spring))
         
         Queue.mainQueue().after(1.0, { [weak self] in
             guard let self else {
@@ -7506,6 +7880,7 @@ private final class ChatListLocationContext {
     private func updateForum(
         peerId: EnginePeer.Id,
         peerView: PeerView,
+        peerRemark: String?, // MARK: NAGRAM
         onlineMemberCount: (total: Int32?, recent: Int32?),
         stateAndFilterId: (state: ChatListNodeState, filterId: Int32?),
         presentationData: PresentationData
@@ -7535,12 +7910,16 @@ private final class ChatListLocationContext {
                 strings: presentationData.strings,
                 dateTimeFormat: presentationData.dateTimeFormat,
                 nameDisplayOrder: presentationData.nameDisplayOrder,
-                displayBackground: false,
-                content: .peer(peerView: ChatTitleContent.PeerData(peerView: peerView), customTitle: nil, customSubtitle: nil, onlineMemberCount: onlineMemberCount, isScheduledMessages: false, isMuted: nil, customMessageCount: nil, hidePeerStatus: false, isEnabled: true),
+                displayBackground: self.parentController?.isSideList ?? false,
+                content: .peer(peerView: ChatTitleContent.PeerData(peerView: peerView, nagramPeerRemark: peerRemark), customTitle: nil, customSubtitle: nil, onlineMemberCount: onlineMemberCount, isScheduledMessages: false, isMuted: nil, customMessageCount: nil, hidePeerStatus: false, isEnabled: true), // MARK: NAGRAM
                 activities: nil,
                 networkState: nil,
                 tapped: { [weak self] in
                     guard let self else {
+                        return
+                    }
+                    if self.parentController?.isSideList == true {
+                        self.openSideListProfile()
                         return
                     }
                     let _ = (self.context.engine.data.get(
@@ -7563,17 +7942,17 @@ private final class ChatListLocationContext {
         }
         
         if stateAndFilterId.state.editing {
-            self.rightButton = AnyComponentWithIdentity(id: "done", component: AnyComponent(NavigationButtonComponent(
+            self.rightButton = NavigationBarComponent.Button(id: "done",
                 content: .text(title: presentationData.strings.Common_Done, isBold: true),
-                pressed: { [weak self] _ in
+                action: { [weak self] _ in
                     self?.parentController?.donePressed()
                 }
-            )))
+            )
         } else {
             let parentController = self.parentController
-            self.rightButton = AnyComponentWithIdentity(id: "more", component: AnyComponent(NavigationButtonComponent(
+            self.rightButton = NavigationBarComponent.Button(id: "more",
                 content: .more,
-                pressed: { [weak parentController] sourceView in
+                action: { [weak parentController] sourceView in
                     if let secondaryContext = parentController?.secondaryContext {
                         secondaryContext.performMoreAction(sourceView: sourceView)
                     } else if let primaryContext = parentController?.primaryContext {
@@ -7584,24 +7963,112 @@ private final class ChatListLocationContext {
                     guard let self, let parentController = self.parentController else {
                         return
                     }
-                    ChatListControllerImpl.openMoreMenu(context: self.context, peerId: peerId, sourceController: parentController, isViewingAsTopics: true, sourceView: sourceView, gesture: gesture)
+                    ChatListControllerImpl.openMoreMenu(context: self.context, peerId: peerId, sourceController: parentController, isViewingAsTopics: true, sourceView: parentController.headerMenuSourceView(sourceView), gesture: gesture)
                 }
-            )))
+            )
         }
         
-        if !self.didSetReady {
-            self.didSetReady = true
-            self.ready.set(.single(true))
+        if self.parentController?.isSideList == true, !stateAndFilterId.state.editing {
+            // The side list's header: the menu on the left, the parent's avatar on the right.
+            self.leftButton = self.sideListMoreButton() ?? self.rightButton
+            self.rightButton = nil
+            if let peer = peerView.peers[peerId].flatMap(EnginePeer.init) {
+                self.updateSideListAvatarButton(peer: peer, isSavedMessages: false, theme: presentationData.theme)
+            }
         }
         
+        let isFirstUpdate = !self.didSetReady
         if let channel = peerView.peers[peerView.peerId] as? TelegramChannel, !channel.isForumOrMonoForum {
+            if isFirstUpdate {
+                self.didSetReady = true
+                self.ready.set(.single(true))
+            }
             if let parentController = self.parentController, let navigationController = parentController.navigationController as? NavigationController {
                 let chatController = self.context.sharedContext.makeChatController(context: self.context, chatLocation: .peer(id: peerId), subject: nil, botStart: nil, mode: .standard(.default), params: nil)
                 navigationController.replaceController(parentController, with: chatController, animated: true)
             }
         } else {
-            self.parentController?.requestLayout(transition: .animated(duration: 0.45, curve: .spring))
+            // As in `updateChatList`: the header takes the forum's title and buttons before ready lets a push lift it.
+            self.parentController?.requestLayout(transition: self.parentIsShown ? .animated(duration: 0.45, curve: .spring) : .immediate)
+            if isFirstUpdate {
+                self.didSetReady = true
+                self.ready.set(.single(true))
+            }
         }
+    }
+    
+    private var sideListAvatarNode: ChatListSideListAvatarButtonNode?
+    
+    /// The side list header's More button, when its host chat offers a menu.
+    private func sideListMoreButton() -> NavigationBarComponent.Button? {
+        guard let parentController = self.parentController, parentController.isSideList, parentController.sideListMoreAction != nil else {
+            return nil
+        }
+        return NavigationBarComponent.Button(id: "more",
+            content: .more,
+            action: { [weak parentController] sourceView in
+                guard let parentController else {
+                    return
+                }
+                parentController.sideListMoreAction?(parentController.headerMenuSourceView(sourceView), nil)
+            },
+            contextAction: { [weak parentController] sourceView, gesture in
+                guard let parentController else {
+                    return
+                }
+                parentController.sideListMoreAction?(parentController.headerMenuSourceView(sourceView), gesture)
+            }
+        )
+    }
+    
+    /// The side list header's right button: the parent's avatar, opening its profile.
+    private func updateSideListAvatarButton(peer: EnginePeer, isSavedMessages: Bool, theme: PresentationTheme) {
+        let avatarNode: ChatListSideListAvatarButtonNode
+        if let current = self.sideListAvatarNode {
+            avatarNode = current
+        } else {
+            avatarNode = ChatListSideListAvatarButtonNode()
+            self.sideListAvatarNode = avatarNode
+        }
+        // A forum's avatar is a rounded square, as everywhere forums show.
+        var clipStyle: AvatarNodeClipStyle = .round
+        if case let .channel(channel) = peer, channel.isForum {
+            clipStyle = .roundedRect
+        }
+        avatarNode.avatarNode.setPeer(context: self.context, theme: theme, peer: peer, overrideImage: isSavedMessages ? .savedMessagesIcon : nil, emptyColor: theme.list.mediaPlaceholderColor, clipStyle: clipStyle)
+        self.rightButton = NavigationBarComponent.Button(id: "sideListAvatar",
+            content: .node(avatarNode),
+            // A forum's square avatar sits on square glass, its corners concentric with the avatar's.
+            glassCornerRadius: clipStyle == .roundedRect ? ChatListSideListAvatarButtonNode.roundedRectGlassCornerRadius : nil,
+            action: { [weak self] _ in
+                self?.openSideListProfile()
+            }
+        )
+        self.sideListProfilePeer = peer
+    }
+    
+    private var sideListProfilePeer: EnginePeer?
+    
+    /// The side list header's avatar or title was tapped: the profile opens out of them, as out of the chat's header.
+    private func openSideListProfile() {
+        guard let peer = self.sideListProfilePeer, let parentController = self.parentController, let navigationController = parentController.navigationController as? NavigationController else {
+            return
+        }
+        guard let controller = self.context.sharedContext.makePeerInfoController(context: self.context, updatedPresentationData: nil, peer: peer, mode: .chatSideList, avatarInitiallyExpanded: false, fromChat: true, requestsContext: nil) else {
+            return
+        }
+        // Saved Messages' profile has no avatar to fly to, and slides, as from its chat.
+        if peer.id != self.context.account.peerId {
+            parentController.sideListExpansionProfileToPush = controller
+        }
+        navigationController.pushViewController(controller)
+    }
+    
+    fileprivate var sideListAvatarButtonNodes: (button: ASDisplayNode, avatar: UIView)? {
+        guard let node = self.sideListAvatarNode, node.isNodeLoaded else {
+            return nil
+        }
+        return (node, node.avatarNode.view)
     }
     
     private func performMoreAction(sourceView: UIView) {
@@ -7614,7 +8081,7 @@ private final class ChatListLocationContext {
                 parentController.openArchiveMoreMenu(sourceView: sourceView, gesture: nil)
             }
         case let .forum(peerId):
-            ChatListControllerImpl.openMoreMenu(context: self.context, peerId: peerId, sourceController: parentController, isViewingAsTopics: true, sourceView: sourceView, gesture: nil)
+            ChatListControllerImpl.openMoreMenu(context: self.context, peerId: peerId, sourceController: parentController, isViewingAsTopics: true, sourceView: parentController.headerMenuSourceView(sourceView), gesture: nil)
         case .savedMessagesChats:
             break
         }
@@ -7635,7 +8102,7 @@ private final class AdsInfoContextReferenceContentSource: ContextReferenceConten
     }
     
     func transitionInfo() -> ContextControllerReferenceViewInfo? {
-        return ContextControllerReferenceViewInfo(referenceView: self.sourceView, contentAreaInScreenSpace: UIScreen.main.bounds.inset(by: self.insets), insets: self.contentInsets)
+        return ContextControllerReferenceViewInfo(referenceView: self.sourceView, contentAreaInScreenSpace: mainWindowScreenBounds.inset(by: self.insets), insets: self.contentInsets)
     }
 }
 
@@ -7661,14 +8128,43 @@ public func resolveChatListNavigationTarget(navigationController: NavigationCont
     return nil
 }
 
-// MARK: Swiftgram
-extension ChatListControllerImpl {
+/// The chat side list header's avatar button.
+private final class ChatListSideListAvatarButtonNode: ASDisplayNode {
+    let avatarNode: AvatarNode
 
-    @objc fileprivate func settingsPressed() {
-        if let rootController = self.context.sharedContext.mainWindow?.viewController as? TelegramRootControllerInterface {
-            if let accountSettingsController = rootController.accountSettingsController {
-                (self.navigationController as? NavigationController)?.pushViewController(accountSettingsController)
-            }
+    override init() {
+        self.avatarNode = AvatarNode(font: avatarPlaceholderFont(size: 16.0))
+        super.init()
+        self.addSubnode(self.avatarNode)
+    }
+
+    override func calculateSizeThatFits(_ constrainedSize: CGSize) -> CGSize {
+        return CGSize(width: 44.0, height: 44.0)
+    }
+
+    private static let avatarInset: CGFloat = 3.0
+    /// The avatar's own rounded-rect radius (a quarter of its 38 pt side, as `AvatarNode` draws it) plus the inset.
+    static let roundedRectGlassCornerRadius: CGFloat = floor((44.0 - avatarInset * 2.0) * 0.25) + avatarInset
+
+    override func layout() {
+        super.layout()
+        // Inside the button's glass, as the chat header's avatar sits.
+        self.avatarNode.frame = self.bounds.insetBy(dx: ChatListSideListAvatarButtonNode.avatarInset, dy: ChatListSideListAvatarButtonNode.avatarInset)
+    }
+}
+
+private func chatListSideListTitleView(in view: UIView) -> ChatTitleComponent.View? {
+    if let view = view as? ChatTitleComponent.View {
+        return view
+    }
+    for subview in view.subviews {
+        if let result = chatListSideListTitleView(in: subview) {
+            return result
         }
     }
+    return nil
+}
+
+// MARK: NAGRAM — 标记首页头部上的设置兜底手势，避免每次布局重复添加。
+private final class NagramTitleSettingsGestureRecognizer: UILongPressGestureRecognizer {
 }

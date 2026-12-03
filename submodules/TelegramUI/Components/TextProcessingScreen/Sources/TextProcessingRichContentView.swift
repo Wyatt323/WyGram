@@ -13,6 +13,7 @@ import InstantPageUI
 /// while navigation-shaped actions (links, media gallery, audio) are inert no-ops — matching
 /// the long-press-Send preview and the plain areas' behavior.
 final class TextProcessingRichContentView: UIView {
+    let sensitiveMediaPeerId: EnginePeer.Id? // MARK: NAGRAM
     private let context: AccountContext
     private let instantPage: InstantPage
     private let webpage: TelegramMediaWebpage
@@ -26,7 +27,8 @@ final class TextProcessingRichContentView: UIView {
     private var cachedContentSize: CGSize = .zero
     private(set) var currentTextLineMetrics: InstantPageV2TextLineMetrics?
 
-    init(context: AccountContext, instantPage: InstantPage) {
+    init(context: AccountContext, sensitiveMediaPeerId: EnginePeer.Id?, instantPage: InstantPage) { // MARK: NAGRAM
+        self.sensitiveMediaPeerId = sensitiveMediaPeerId
         self.context = context
         self.instantPage = instantPage
 
@@ -56,7 +58,7 @@ final class TextProcessingRichContentView: UIView {
         let renderContext = InstantPageV2RenderContext(
             context: context,
             webpage: webpage,
-            sourceLocation: InstantPageSourceLocation(userLocation: .other, peerType: .channel),
+            sourceLocation: InstantPageSourceLocation(userLocation: .other, peerType: .channel, sensitiveMediaPeerId: sensitiveMediaPeerId), // MARK: NAGRAM
             imageReference: { image in
                 return ImageMediaReference.standalone(media: image)
             },
@@ -153,30 +155,21 @@ private func textProcessingInstantPageTheme(theme: PresentationTheme) -> Instant
     let secondary = theme.list.itemSecondaryTextColor
     let accent = theme.list.itemAccentColor
 
-    let codeBlockBackgroundColor: UIColor
     if isDark {
-        codeBlockBackgroundColor = UIColor(white: 0.0, alpha: 0.25)
     } else {
-        codeBlockBackgroundColor = accent.withMultipliedAlpha(0.1)
     }
 
-    let textCategories = InstantPageTextCategories(
-        kicker: InstantPageTextAttributes(font: InstantPageFont(style: .sans, size: 15.0, lineSpacingFactor: 0.685), color: primary),
-        header: InstantPageTextAttributes(font: InstantPageFont(style: .serif, size: 24.0, lineSpacingFactor: 0.685), color: primary),
-        subheader: InstantPageTextAttributes(font: InstantPageFont(style: .serif, size: 19.0, lineSpacingFactor: 0.685), color: primary),
-        paragraph: InstantPageTextAttributes(font: InstantPageFont(style: .sans, size: 17.0, lineSpacingFactor: 1.0), color: primary),
-        caption: InstantPageTextAttributes(font: InstantPageFont(style: .sans, size: 15.0, lineSpacingFactor: 1.0), color: secondary),
-        credit: InstantPageTextAttributes(font: InstantPageFont(style: .sans, size: 13.0, lineSpacingFactor: 1.0), color: secondary),
-        table: InstantPageTextAttributes(font: InstantPageFont(style: .sans, size: 15.0, lineSpacingFactor: 1.0), color: primary),
-        article: InstantPageTextAttributes(font: InstantPageFont(style: .serif, size: 18.0, lineSpacingFactor: 1.0), color: primary),
-        codeBlock: InstantPageTextAttributes(font: InstantPageFont(style: .monospace, size: 14.0, lineSpacingFactor: 1.0), color: primary)
+    let textCategories = InstantPageTextCategories.chatMessage(
+        primaryText: primary,
+        secondaryText: secondary
     )
     return InstantPageTheme(
         type: isDark ? .dark : .light,
         pageBackgroundColor: .clear,
         textCategories: textCategories,
         serif: false,
-        codeBlockBackgroundColor: codeBlockBackgroundColor,
+        // Matches the bubble: the highlighted-table-cell fill, not an accent tint.
+        codeBlockBackgroundColor: primary.withMultipliedAlpha(0.05),
         linkColor: accent,
         textHighlightColor: accent.withMultipliedAlpha(0.1),
         linkHighlightColor: accent.withMultipliedAlpha(0.1),

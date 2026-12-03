@@ -1,10 +1,11 @@
 import UIKit
+import PasscodeCore
 import TelegramUI
 import BuildConfig
 import ShareExtensionContext
 import SwiftSignalKit
 import TelegramCore
-import SGAppGroupIdentifier
+import WyGramSupport
 
 @objc(ShareRootController)
 class ShareRootController: UIViewController {
@@ -59,12 +60,14 @@ class ShareRootController: UIViewController {
             
             let languagesCategory = "ios"
             
+            // MARK: NAGRAM — use only an account store positively published by WyGram.
             guard let group = WyGramDirectShare.sharedAccountGroup() else {
                 self.showFallback()
                 return
             }
+            try! PasscodeEnvironment.shared.configure(PasscodeConfiguration(appGroupIdentifier: "group.\(baseAppBundleId)", processRole: .appExtension))
             let appGroupUrl = group.accountURL
-            
+
             let rootPath = appGroupUrl.path + "/telegram-data"
             
             let deviceSpecificEncryptionParameters = BuildConfig.deviceSpecificEncryptionParameters(rootPath, baseAppBundleId: baseAppBundleId)

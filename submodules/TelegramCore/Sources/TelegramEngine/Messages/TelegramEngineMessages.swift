@@ -1,9 +1,7 @@
-import SGGTranslate
-import SGSimpleSettings
 import Foundation
 import SwiftSignalKit
 import Postbox
-import TelegramApi
+internal import TelegramApi
 
 public enum EngineOutgoingMessageContent {
     case text(String, [MessageTextEntity])
@@ -87,9 +85,74 @@ public struct TelegramMessageReadMetric {
     }
 }
 
+final class StoryViewRefreshContext {
+    struct Request {
+        let id: UUID
+        let storyIds: [StoryId]
+    }
+
+    private let pending = Atomic<[StoryId: [UUID]]>(value: [:])
+
+    func begin(peerId: PeerId, ids: [Int32]) -> Request {
+        let request = Request(id: UUID(), storyIds: ids.map { StoryId(peerId: peerId, id: $0) })
+        _ = self.pending.modify { pending in
+            var pending = pending
+            for id in request.storyIds { pending[id, default: []].append(request.id) }
+            return pending
+        }
+        return request
+    }
+
+    func contains(peerId: PeerId, id: Int32, request: Request) -> Bool {
+        return self.pending.with { $0[StoryId(peerId: peerId, id: id)]?.contains(request.id) == true }
+    }
+
+    func take(_ ids: Set<Int32>, for request: Request) -> Set<Int32> {
+        var accepted = Set<Int32>()
+        _ = self.pending.modify { pending in
+            var pending = pending
+            for id in request.storyIds where ids.contains(id.id) {
+                guard var requests = pending[id], let index = requests.firstIndex(of: request.id) else { continue }
+                accepted.insert(id.id)
+                requests.removeSubrange(...index)
+                if requests.isEmpty { pending.removeValue(forKey: id) } else { pending[id] = requests }
+            }
+            return pending
+        }
+        return accepted
+    }
+
+    func take(_ views: [Int32: Stories.Item.Views], for request: Request) -> [Int32: Stories.Item.Views] {
+        let accepted = self.take(Set(views.keys), for: request)
+        return views.filter { accepted.contains($0.key) }
+    }
+
+    func invalidate(peerId: PeerId, ids: [Int32]) {
+        _ = self.pending.modify { pending in
+            var pending = pending
+            for id in ids { pending.removeValue(forKey: StoryId(peerId: peerId, id: id)) }
+            return pending
+        }
+    }
+
+    func finish(_ request: Request) {
+        _ = self.pending.modify { pending in
+            var pending = pending
+            for id in request.storyIds {
+                guard var requests = pending[id], let index = requests.firstIndex(of: request.id) else { continue }
+                requests.remove(at: index)
+                if requests.isEmpty { pending.removeValue(forKey: id) } else { pending[id] = requests }
+            }
+            return pending
+        }
+    }
+}
+
 public extension TelegramEngine {
     final class Messages {
-        private let account: Account
+        // Module-internal rather than private: the MediaPreupload facade lives in its own file and
+        // needs the account's network/postbox/preupload manager.
+        let account: Account
 
         init(account: Account) {
             self.account = account
@@ -99,8 +162,21 @@ public extension TelegramEngine {
         	return _internal_clearCloudDraftsInteractively(postbox: self.account.postbox, network: self.account.network, accountPeerId: self.account.peerId)
         }
 
+        public func stopIncomingTypingDraft(peerId: EnginePeer.Id, threadId: Int64?) -> Signal<Never, NoError> {
+            return _internal_stopIncomingTypingDraft(postbox: self.account.postbox, network: self.account.network, peerId: peerId, threadId: threadId)
+        }
+
         public func applyMaxReadIndexInteractively(index: MessageIndex) -> Signal<Void, NoError> {
             return _internal_applyMaxReadIndexInteractively(postbox: self.account.postbox, stateManager: self.account.stateManager, index: index)
+        }
+
+        /// For callers holding only a message id, such as a notification action or a Siri
+        /// intent. Prefer `applyMaxReadIndexInteractively(index:)` wherever a real
+        /// `MessageIndex` is at hand: a made-up index is wrong for an index-based read
+        /// state, which is what a secret chat has. Reports whether a read was applied; it
+        /// is not for a secret chat, where reading is destructive and irreversible.
+        public func applyMaxReadMessageIdInteractively(messageId: MessageId) -> Signal<Bool, NoError> {
+            return _internal_applyMaxReadMessageIdInteractively(postbox: self.account.postbox, stateManager: self.account.stateManager, messageId: messageId)
         }
 
         public func sendScheduledMessageNowInteractively(messageId: MessageId) -> Signal<Never, NoError> {
@@ -133,13 +209,6 @@ public extension TelegramEngine {
 
         public func searchMessages(location: SearchMessagesLocation, query: String, state: SearchMessagesState?, centerId: MessageId? = nil, limit: Int32 = 100) -> Signal<(SearchMessagesResult, SearchMessagesState), NoError> {
             return _internal_searchMessages(account: self.account, location: location, query: query, state: state, centerId: centerId, limit: limit)
-            // TODO(swiftgram): Try to fallback on error when searching. RX is hard...
-            |> mapToSignal { result -> Signal<(SearchMessagesResult, SearchMessagesState), NoError> in
-                if (result.0.totalCount > 0) {
-                    return .single(result)
-                }
-                return _internal_searchMessages(account: self.account, location: location, query: query, state: state, centerId: centerId, limit: limit, forceLocal: true)
-            }
         }
         
         public func getSearchMessageCount(location: SearchMessagesLocation, query: String) -> Signal<Int?, NoError> {
@@ -236,6 +305,18 @@ public extension TelegramEngine {
             return _internal_retryEphemeralOutgoingMessage(account: self.account, messageId: messageId)
         }
 
+        public func revertAnchoredEphemeralMessage(messageId: MessageId) -> Signal<Never, NoError> {
+            return _internal_revertAnchoredEphemeralMessage(account: self.account, messageId: messageId)
+        }
+
+        public func refreshWelcomeMessages(peerId: PeerId) -> Signal<Void, NoError> {
+            return _internal_refreshWelcomeMessages(account: self.account, peerId: peerId)
+        }
+
+        public func deleteAllWelcomeMessages(peerId: PeerId) -> Signal<Void, NoError> {
+            return _internal_deleteAllWelcomeMessages(account: self.account, peerId: peerId)
+        }
+
         public func requestUpdatePinnedMessage(peerId: PeerId, update: PinnedMessageUpdate) -> Signal<Void, UpdatePinnedMessageError> {
             return _internal_requestUpdatePinnedMessage(account: self.account, peerId: peerId, update: update)
         }
@@ -244,9 +325,21 @@ public extension TelegramEngine {
             return _internal_requestUnpinAllMessages(account: self.account, peerId: peerId, threadId: threadId)
         }
 
-        public func fetchChannelReplyThreadMessage(messageId: MessageId, atMessageId: MessageId?) -> Signal<ChatReplyThreadMessage, FetchChannelReplyThreadMessageError> {
+        /// `atMessageId` is a comment's id in the discussion group's id space (a link's `?comment=`): the group
+        /// may not be known before the thread is fetched.
+        public func fetchChannelReplyThreadMessage(messageId: MessageId, atMessageId: MessageId.Id?) -> Signal<ChatReplyThreadMessage, FetchChannelReplyThreadMessageError> {
             return _internal_fetchChannelReplyThreadMessage(account: self.account, messageId: messageId, atMessageId: atMessageId)
         }
+
+        #if DEBUG
+        public func debugResetDiscussionCaches(posts: [(username: String, postId: Int32)], dropPosts: Bool) -> Signal<Never, NoError> {
+            return _internal_debugResetDiscussionCaches(account: self.account, posts: posts, dropPosts: dropPosts)
+        }
+        
+        public func debugResetForumHistory(usernames: [String]) -> Signal<Never, NoError> {
+            return _internal_debugResetForumHistory(account: self.account, usernames: usernames)
+        }
+        #endif
 
         public func requestStartBot(botPeerId: PeerId, payload: String?) -> Signal<Void, NoError> {
             return _internal_requestStartBot(account: self.account, botPeerId: botPeerId, payload: payload)
@@ -477,8 +570,8 @@ public extension TelegramEngine {
             return _internal_updateStarsReactionPrivacy(account: self.account, messageId: id, privacy: privacy)
         }
 
-        public func requestChatContextResults(IQTP: Bool = false, botId: PeerId, peerId: PeerId, query: String, location: Signal<(Double, Double)?, NoError> = .single(nil), offset: String, incompleteResults: Bool = false, staleCachedResults: Bool = false) -> Signal<RequestChatContextResultsResult?, RequestChatContextResultsError> {
-            return _internal_requestChatContextResults(IQTP: IQTP, account: self.account, botId: botId, peerId: peerId, query: query, location: location, offset: offset, incompleteResults: incompleteResults, staleCachedResults: staleCachedResults)
+        public func requestChatContextResults(botId: PeerId, peerId: PeerId, query: String, location: Signal<(Double, Double)?, NoError> = .single(nil), offset: String, incompleteResults: Bool = false, staleCachedResults: Bool = false) -> Signal<RequestChatContextResultsResult?, RequestChatContextResultsError> {
+            return _internal_requestChatContextResults(account: self.account, botId: botId, peerId: peerId, query: query, location: location, offset: offset, incompleteResults: incompleteResults, staleCachedResults: staleCachedResults)
         }
 
         public func removeRecentlyUsedHashtag(string: String) -> Signal<Void, NoError> {
@@ -501,6 +594,41 @@ public extension TelegramEngine {
             return self.account.postbox.tailChatListView(groupId: group._asGroup(), count: count, summaryComponents: ChatListEntrySummaryComponents())
             |> map { view -> EngineChatList in
                 return EngineChatList(view.0, accountPeerId: accountPeerId)
+            }
+        }
+
+        public func chatListPeers(group: EngineChatList.Group, filterPredicate: ChatListFilterPredicate?, count: Int) -> Signal<([EnginePeer], Bool), NoError> {
+            return self.account.viewTracker.tailChatListView(groupId: group._asGroup(), filterPredicate: filterPredicate, count: count)
+            |> map { view, _ in
+                let peers = view.entries.reversed().compactMap { entry -> EnginePeer? in
+                    if case let .MessageEntry(data) = entry {
+                        return data.renderedPeer.peer.flatMap(EnginePeer.init)
+                    }
+                    return nil
+                }
+                return (peers, view.earlierIndex != nil)
+            }
+        }
+
+        public func peerThreads(peerId: EnginePeer.Id, isMonoforum: Bool) -> Signal<([(id: Int64, peer: EnginePeer?, data: MessageHistoryThreadData?)], Bool), NoError> {
+            let key: PostboxViewKey = isMonoforum ? .savedMessagesIndex(peerId: peerId) : .messageHistoryThreadIndex(id: peerId, summaryComponents: ChatListEntrySummaryComponents(components: [:]))
+            return self.account.postbox.combinedView(keys: [key])
+            |> map { views -> ([(id: Int64, peer: EnginePeer?, data: MessageHistoryThreadData?)], Bool) in
+                if let view = views.views[key] as? MessageHistoryThreadIndexView {
+                    let items = view.items.compactMap { item -> (id: Int64, peer: EnginePeer?, data: MessageHistoryThreadData?)? in
+                        guard let data = item.info.get(MessageHistoryThreadData.self) else { return nil }
+                        return (item.id, nil, data)
+                    }
+                    return (items, view.isLoading)
+                } else if let view = views.views[key] as? MessageHistorySavedMessagesIndexView {
+                    let items = view.items.reversed().compactMap { item -> (id: Int64, peer: EnginePeer?, data: MessageHistoryThreadData?)? in
+                        guard let peer = item.peer else { return nil }
+                        return (item.id, EnginePeer(peer), nil)
+                    }
+                    return (items, view.isLoading)
+                } else {
+                    return ([], true)
+                }
             }
         }
 
@@ -679,10 +807,10 @@ public extension TelegramEngine {
                 }
                 |> castError(TranslationError.self)
                 |> mapToSignal { inputPeer in
-                    return sgWrappedTranslateSingle(text: text, toLang: toLang, default: _internal_translate(network: self.account.network, text: text, toLang: toLang, entities: entities, tone: tone, peer: inputPeer, messageId: messageId.id))
+                    return _internal_translate(network: self.account.network, text: text, toLang: toLang, entities: entities, tone: tone, peer: inputPeer, messageId: messageId.id)
                 }
             } else {
-                return sgWrappedTranslateSingle(text: text, toLang: toLang, default: _internal_translate(network: self.account.network, text: text, toLang: toLang, entities: entities, tone: tone))
+                return _internal_translate(network: self.account.network, text: text, toLang: toLang, entities: entities, tone: tone)
             }
         }
         
@@ -719,7 +847,7 @@ public extension TelegramEngine {
         }
 
         public func translate(texts: [(String, [MessageTextEntity])], toLang: String, tone: TranslationTone = .neutral) -> Signal<[(String, [MessageTextEntity])], TranslationError> {
-            return sgWrappedTranslateMultiple(texts: texts,toLang: toLang, default: _internal_translateTexts(network: self.account.network, texts: texts, toLang: toLang, tone: tone))
+            return _internal_translateTexts(network: self.account.network, texts: texts, toLang: toLang, tone: tone)
         }
 
         public func translateRichMessage(messageId: EngineMessage.Id, toLang: String, tone: TranslationTone = .neutral) -> Signal<InstantPage?, TranslationError> {
@@ -742,11 +870,6 @@ public extension TelegramEngine {
         public func translateMessages(messageIds: [EngineMessage.Id], fromLang: String?, toLang: String, enableLocalIfPossible: Bool, tone: TranslationTone = .neutral) -> Signal<Never, TranslationError> {
             return _internal_translateMessages(account: self.account, messageIds: messageIds, fromLang: fromLang, toLang: toLang, enableLocalIfPossible: enableLocalIfPossible, tone: tone)
         }
-
-        // MARK: Swiftgram
-        public func translateMessagesViaText(messagesDict: [EngineMessage.Id: String], fromLang: String?, toLang: String, generateEntitiesFunction: @escaping (String) -> [MessageTextEntity], enableLocalIfPossible: Bool) -> Signal<Never, TranslationError> {
-            return _internal_translateMessagesViaText(account: self.account, messagesDict: messagesDict, fromLang: fromLang, toLang: toLang, enableLocalIfPossible: enableLocalIfPossible, generateEntitiesFunction: generateEntitiesFunction)
-        }
         
         public func togglePeerMessagesTranslationHidden(peerId: EnginePeer.Id, hidden: Bool) -> Signal<Never, NoError> {
             return _internal_togglePeerMessagesTranslationHidden(account: self.account, peerId: peerId, hidden: hidden)
@@ -760,18 +883,104 @@ public extension TelegramEngine {
             return _internal_transcribeAudio(postbox: self.account.postbox, network: self.account.network, messageId: messageId)
         }
                 
-        public func storeLocallyTranscribedAudio(messageId: MessageId, text: String, isFinal: Bool, error: AudioTranscriptionMessageAttribute.TranscriptionError?) -> Signal<Never, NoError> {
+        // MARK: NAGRAM
+        public func storeLocallyTranscribedAudio(messageId: MessageId, text: String, isFinal: Bool, error: AudioTranscriptionMessageAttribute.TranscriptionError?, requestId: Int64? = nil) -> Signal<Never, NoError> {
+            if let requestId {
+                return self.storeLocalAudioTranscription(messageId: messageId, requestId: requestId, text: text, isFinal: isFinal, error: error)
+                |> ignoreValues
+            }
             return self.account.postbox.transaction { transaction -> Void in
                 transaction.updateMessage(messageId, update: { currentMessage in
+                    // MARK: NAGRAM — An Apple task must not overwrite an external transcription.
+                    let previous = currentMessage.attributes.first(where: { $0 is AudioTranscriptionMessageAttribute }) as? AudioTranscriptionMessageAttribute
+                    if let previous, previous.source == .external || (previous.source == .local && previous.requestId != nil) {
+                        return .skip
+                    }
                     let storeForwardInfo = currentMessage.forwardInfo.flatMap(StoreMessageForwardInfo.init)
-                    var attributes = currentMessage.attributes.filter { !($0 is AudioTranscriptionMessageAttribute) }
+                    // MARK: NAGRAM — The previous translation belongs to the previous transcript.
+                    var attributes = currentMessage.attributes.filter { !($0 is AudioTranscriptionMessageAttribute) && !($0 is TranslationMessageAttribute) }
                     
-                    attributes.append(AudioTranscriptionMessageAttribute(id: 0, text: text, isPending: !isFinal, didRate: false, error: error))
+                    attributes.append(AudioTranscriptionMessageAttribute(id: 0, text: text, isPending: !isFinal, didRate: false, error: error, source: .local, requestId: requestId))
                     
                     return .update(StoreMessage(id: currentMessage.id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: StoreMessageFlags(currentMessage.flags), tags: currentMessage.tags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: attributes, media: currentMessage.media))
                 })
             }
             |> ignoreValues
+        }
+
+        // MARK: NAGRAM — The author's locally stored messages in a chat or topic, for "select all by author".
+        public func nagramLocalMessageIds(peerId: EnginePeer.Id, authorId: EnginePeer.Id, threadId: Int64?, limit: Int) -> Signal<[EngineMessage.Id], NoError> {
+            return self.account.postbox.transaction { transaction -> [EngineMessage.Id] in
+                var ids: [EngineMessage.Id] = []
+                transaction.withAllMessages(peerId: peerId, { message in
+                    if ids.count >= limit {
+                        return false
+                    }
+                    guard message.author?.id == authorId else {
+                        return true
+                    }
+                    if let threadId, message.threadId != threadId {
+                        return true
+                    }
+                    if message.media.contains(where: { $0 is TelegramMediaAction }) {
+                        return true
+                    }
+                    ids.append(message.id)
+                    return true
+                })
+                return ids
+            }
+        }
+
+        // MARK: NAGRAM — Register an external request before downloading or uploading its audio.
+        public func beginExternalAudioTranscription(messageId: EngineMessage.Id, requestId: Int64) -> Signal<Bool, NoError> {
+            return self.beginClientAudioTranscription(messageId: messageId, requestId: requestId, source: .external)
+        }
+
+        // MARK: NAGRAM — Apple recognition uses the same request ownership without an external source.
+        public func beginLocalAudioTranscription(messageId: EngineMessage.Id, requestId: Int64) -> Signal<Bool, NoError> {
+            return self.beginClientAudioTranscription(messageId: messageId, requestId: requestId, source: .local)
+        }
+
+        private func beginClientAudioTranscription(messageId: EngineMessage.Id, requestId: Int64, source: AudioTranscriptionMessageAttribute.Source) -> Signal<Bool, NoError> {
+            return self.account.postbox.transaction { transaction -> Bool in
+                var didUpdate = false
+                transaction.updateMessage(messageId, update: { currentMessage in
+                    let storeForwardInfo = currentMessage.forwardInfo.flatMap(StoreMessageForwardInfo.init)
+                    var attributes = currentMessage.attributes.filter { !($0 is AudioTranscriptionMessageAttribute) && !($0 is TranslationMessageAttribute) }
+                    attributes.append(AudioTranscriptionMessageAttribute(id: 0, text: "", isPending: true, didRate: false, error: nil, source: source, requestId: requestId))
+                    didUpdate = true
+                    return .update(StoreMessage(id: currentMessage.id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: StoreMessageFlags(currentMessage.flags), tags: currentMessage.tags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: attributes, media: currentMessage.media))
+                })
+                return didUpdate
+            }
+        }
+
+        // MARK: NAGRAM — A canceled or superseded request cannot replace the current transcript.
+        public func storeExternalAudioTranscription(messageId: EngineMessage.Id, requestId: Int64, text: String, error: AudioTranscriptionMessageAttribute.TranscriptionError?) -> Signal<Bool, NoError> {
+            return self.storeClientAudioTranscription(messageId: messageId, requestId: requestId, text: text, isFinal: true, error: error, source: .external)
+        }
+
+        // MARK: NAGRAM — Let the Apple service distinguish a stored result from a superseded request.
+        public func storeLocalAudioTranscription(messageId: EngineMessage.Id, requestId: Int64, text: String, isFinal: Bool, error: AudioTranscriptionMessageAttribute.TranscriptionError?) -> Signal<Bool, NoError> {
+            return self.storeClientAudioTranscription(messageId: messageId, requestId: requestId, text: text, isFinal: isFinal, error: error, source: .local)
+        }
+
+        private func storeClientAudioTranscription(messageId: EngineMessage.Id, requestId: Int64, text: String, isFinal: Bool, error: AudioTranscriptionMessageAttribute.TranscriptionError?, source: AudioTranscriptionMessageAttribute.Source) -> Signal<Bool, NoError> {
+            return self.account.postbox.transaction { transaction -> Bool in
+                var didUpdate = false
+                transaction.updateMessage(messageId, update: { currentMessage in
+                    guard let previous = currentMessage.attributes.first(where: { $0 is AudioTranscriptionMessageAttribute }) as? AudioTranscriptionMessageAttribute, previous.source == source, previous.requestId == requestId, previous.isPending else {
+                        return .skip
+                    }
+                    let storeForwardInfo = currentMessage.forwardInfo.flatMap(StoreMessageForwardInfo.init)
+                    var attributes = currentMessage.attributes.filter { !($0 is AudioTranscriptionMessageAttribute) && !($0 is TranslationMessageAttribute) }
+                    attributes.append(AudioTranscriptionMessageAttribute(id: 0, text: text, isPending: !isFinal, didRate: false, error: error, source: source, requestId: requestId))
+                    didUpdate = true
+                    return .update(StoreMessage(id: currentMessage.id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: StoreMessageFlags(currentMessage.flags), tags: currentMessage.tags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: attributes, media: currentMessage.media))
+                })
+                return didUpdate
+            }
         }
         
         public func storeLocallyDerivedData(messageId: MessageId, data: [String: CodableEntry]) -> Signal<Never, NoError> {
@@ -876,6 +1085,10 @@ public extension TelegramEngine {
             return _internal_attachMenuBots(postbox: self.account.postbox)
         }
         
+        public func attachMenuBotsUpdates() -> Signal<[AttachMenuBot], NoError> {
+            return _internal_attachMenuBotsUpdates(postbox: self.account.postbox)
+        }
+        
         public func getBotApp(botId: PeerId, shortName: String, cached: Bool = false) -> Signal<BotApp, GetBotAppError> {
             return _internal_getBotApp(account: self.account, reference: .shortName(peerId: botId, shortName: shortName))
         }
@@ -973,6 +1186,25 @@ public extension TelegramEngine {
             return _internal_getMessagesFactCheck(account: self.account, messageIds: messageIds)
         }
         
+        /// Debug: inserts `posts` into `peerId` as local widget messages (each post, then its photos), returning how many
+        /// messages were added.
+        public func debugInsertLocalWidgetMessages(peerId: EnginePeer.Id, posts: [EngineLocalWidgetPost]) -> Signal<Int, NoError> {
+            return _internal_debugInsertLocalWidgetMessages(account: self.account, peerId: peerId, posts: posts)
+        }
+
+        /// widget-sandbox v0.2: polls the shared state of the widget `widgetId` (`messages.getWidgetPublicData`) while
+        /// subscribed, with `messageId` as a carrier: a subscription is one widget on screen that watches. A new state is
+        /// written into the stored widget of each registered message.
+        public func pollWidgetPublicData(messageId: EngineMessage.Id, widgetId: Int64) -> Signal<Never, NoError> {
+            return self.account.viewTracker.widgetPublicDataPolling.poll(messageId: messageId, widgetId: widgetId)
+        }
+
+        /// A message widget's query to its bot (widget-sandbox v0.2; its type since v0.5.0): the answer's `result`, or
+        /// why there is none.
+        public func requestBotWidgetQueryAnswer(messageId: EngineMessage.Id, queryType: BotWidgetQueryType, data: Data) -> Signal<Data?, BotWidgetQueryError> {
+            return _internal_requestBotWidgetQueryAnswer(postbox: self.account.postbox, network: self.account.network, messageId: messageId, queryType: queryType, data: data)
+        }
+
         public func debugAddHoles() -> Signal<Never, NoError> {
             return self.account.postbox.transaction { transaction -> Void in
                 transaction.addHolesEverywhere(peerNamespaces: [Namespaces.Peer.CloudUser, Namespaces.Peer.CloudGroup, Namespaces.Peer.CloudChannel], holeNamespace: Namespaces.Message.Cloud)
@@ -1519,48 +1751,65 @@ public extension TelegramEngine {
                 return .complete()
             }
             
-            return _internal_getStoryViews(account: self.account, peerId: peerId, ids: ids)
-            |> mapToSignal { views -> Signal<Never, NoError> in
-                return self.account.postbox.transaction { transaction -> Void in
-                    var currentItems = transaction.getStoryItems(peerId: peerId)
-                    for i in 0 ..< currentItems.count {
-                        if ids.contains(currentItems[i].id) {
-                            if case let .item(item) = currentItems[i].value.get(Stories.StoredItem.self) {
-                                let updatedItem: Stories.StoredItem = .item(Stories.Item(
-                                    id: item.id,
-                                    timestamp: item.timestamp,
-                                    expirationTimestamp: item.expirationTimestamp,
-                                    media: item.media,
-                                    alternativeMediaList: item.alternativeMediaList,
-                                    mediaAreas: item.mediaAreas,
-                                    text: item.text,
-                                    entities: item.entities,
-                                    views: views[currentItems[i].id],
-                                    privacy: item.privacy,
-                                    isPinned: item.isPinned,
-                                    isExpired: item.isExpired,
-                                    isPublic: item.isPublic,
-                                    isCloseFriends: item.isCloseFriends,
-                                    isContacts: item.isContacts,
-                                    isSelectedContacts: item.isSelectedContacts,
-                                    isForwardingDisabled: item.isForwardingDisabled,
-                                    isEdited: item.isEdited,
-                                    isMy: item.isMy,
-                                    myReaction: item.myReaction,
-                                    forwardInfo: item.forwardInfo,
-                                    music: item.music,
-                                    authorId: item.authorId,
-                                    folderIds: item.folderIds
-                                ))
-                                if let entry = CodableEntry(updatedItem) {
-                                    currentItems[i] = StoryItemsTableEntry(value: entry, id: updatedItem.id, expirationTimestamp: updatedItem.expirationTimestamp, isCloseFriends: updatedItem.isCloseFriends, isLiveStream: updatedItem.isLiveStream)
-                                }
+            var seenIds = Set<Int32>()
+            let ids = ids.filter { $0 > 0 && seenIds.insert($0).inserted }
+            guard !ids.isEmpty else { return .complete() }
+
+            let account = self.account
+            return Signal { subscriber in
+                let lifecycle = Atomic<(cancelled: Bool, committed: Bool)>(value: (false, false))
+                let request = account.storyViewRefreshContext.begin(peerId: peerId, ids: ids)
+                let disposable = (_internal_getStoryViews(account: account, peerId: peerId, ids: ids)
+                |> mapToSignal { views -> Signal<Never, NoError> in
+                    guard !views.isEmpty else { return .complete() }
+                    return account.postbox.transaction { transaction -> [Int32: Stories.Item.Views] in
+                        var canCommit = false
+                        _ = lifecycle.modify { state in
+                            guard !state.cancelled else { return state }
+                            canCommit = true
+                            return (false, true)
+                        }
+                        guard canCommit else { return [:] }
+                        let eligible = views.filter {
+                            let storyId = StoryId(peerId: peerId, id: $0.key)
+                            guard !account.storyReactionContext.isPending(storyId) else {
+                                if account.storyViewRefreshContext.contains(peerId: peerId, id: $0.key, request: request) { account.storyReactionContext.requireRefresh(for: storyId) }
+                                return false
+                            }
+                            return true
+                        }
+                        let accepted = account.storyViewRefreshContext.take(eligible, for: request)
+                        var snapshots: [Int32: StoryRefreshSnapshot] = [:]
+                        for id in accepted.keys where account.storyRefreshContext.isPending(StoryId(peerId: peerId, id: id)) {
+                            snapshots[id] = StoryRefreshSnapshot(transaction: transaction, peerId: peerId, id: id)
+                        }
+                        _internal_applyStoryViews(transaction: transaction, peerId: peerId, views: accepted)
+                        for (id, value) in accepted {
+                            if let previous = snapshots[id] {
+                                account.storyRefreshContext.advance(peerId: peerId, id: id, from: previous, to: StoryRefreshSnapshot(transaction: transaction, peerId: peerId, id: id), views: value)
                             }
                         }
+                        return accepted
                     }
-                    transaction.setStoryItems(peerId: peerId, items: currentItems)
+                    |> beforeNext { accepted in
+                        if !accepted.isEmpty {
+                            account.stateManager.injectStoryUpdates(updates: [.updateViews(peerId: peerId, views: accepted)])
+                        }
+                    }
+                    |> ignoreValues
+                }).start(completed: {
+                    account.storyViewRefreshContext.finish(request)
+                    subscriber.putCompletion()
+                })
+                return ActionDisposable {
+                    var committed = false
+                    _ = lifecycle.modify { state in
+                        committed = state.committed
+                        return (true, state.committed)
+                    }
+                    account.storyViewRefreshContext.finish(request)
+                    if !committed { disposable.dispose() }
                 }
-                |> ignoreValues
             }
         }
         
@@ -1619,7 +1868,7 @@ public extension TelegramEngine {
             return _internal_editStory(account: self.account, peerId: peerId, id: id, media: media, mediaAreas: mediaAreas, text: text, entities: entities, privacy: privacy)
         }
         
-        public func editStoryPrivacy(id: Int32, privacy: EngineStoryPrivacy) -> Signal<Never, NoError> {
+        public func editStoryPrivacy(id: Int32, privacy: EngineStoryPrivacy) -> Signal<Never, EditStoryPrivacyError> {
             return _internal_editStoryPrivacy(account: self.account, id: id, privacy: privacy)
         }
         
@@ -1627,7 +1876,7 @@ public extension TelegramEngine {
             return _internal_checkStoriesUploadAvailability(account: self.account, target: target)
         }
         
-        public func deleteStories(peerId: EnginePeer.Id, ids: [Int32]) -> Signal<Never, NoError> {
+        public func deleteStories(peerId: EnginePeer.Id, ids: [Int32]) -> Signal<Never, DeleteStoriesError> {
             return _internal_deleteStories(account: self.account, peerId: peerId, ids: ids)
         }
         
@@ -1635,11 +1884,11 @@ public extension TelegramEngine {
             return _internal_markStoryAsSeen(account: self.account, peerId: peerId, id: id, asPinned: asPinned)
         }
         
-        public func updateStoriesArePinned(peerId: EnginePeer.Id, ids: [Int32: EngineStoryItem], isPinned: Bool) -> Signal<Never, NoError> {
+        public func updateStoriesArePinned(peerId: EnginePeer.Id, ids: [Int32: EngineStoryItem], isPinned: Bool) -> Signal<Never, UpdateStoriesArePinnedError> {
             return _internal_updateStoriesArePinned(account: self.account, peerId: peerId, ids: ids, isPinned: isPinned)
         }
         
-        public func updatePinnedToTopStories(peerId: EnginePeer.Id, ids: [Int32]) -> Signal<Never, NoError> {
+        public func updatePinnedToTopStories(peerId: EnginePeer.Id, ids: [Int32]) -> Signal<Never, UpdatePinnedToTopStoriesError> {
             return _internal_updatePinnedToTopStories(account: self.account, peerId: peerId, ids: ids)
         }
         
@@ -1659,6 +1908,10 @@ public extension TelegramEngine {
             return _internal_setStoryReaction(account: self.account, peerId: peerId, id: id, reaction: reaction)
         }
         
+        public func setStoryReaction(peerId: EnginePeer.Id, id: Int32, reaction: MessageReaction.Reaction?, previousReaction: MessageReaction.Reaction?) -> Signal<Never, NoError> {
+            return _internal_setStoryReaction(account: self.account, peerId: peerId, id: id, reaction: reaction, knownPreviousReaction: .some(previousReaction))
+        }
+
         public func sendStoryStars(peerId: EnginePeer.Id, id: Int32, count: Int) -> Signal<Never, NoError> {
             return _internal_sendStoryStars(account: self.account, peerId: peerId, id: id, count: count)
         }
@@ -1731,8 +1984,8 @@ public extension TelegramEngine {
             }
         }
         
-        public func searchLocalSavedMessagesPeers(query: String, indexNameMapping: [EnginePeer.Id: [PeerIndexNameRepresentation]]) -> Signal<[EnginePeer], NoError> {
-            return _internal_searchLocalSavedMessagesPeers(account: self.account, query: query, indexNameMapping: indexNameMapping)
+        public func searchLocalSavedMessagesPeers(peerId: EnginePeer.Id, query: String, indexNameMapping: [EnginePeer.Id: [PeerIndexNameRepresentation]]) -> Signal<[EnginePeer], NoError> {
+            return _internal_searchLocalSavedMessagesPeers(account: self.account, peerId: peerId, query: query, indexNameMapping: indexNameMapping)
         }
         
         public func internalReindexSavedMessagesCustomTagsIfNeeded(threadId: Int64?, tag: MemoryBuffer) {
@@ -2025,67 +2278,4 @@ func _internal_monoforumPerformSuggestedPostAction(account: Account, id: EngineM
             return .complete()
         }
     }
-}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-// MARK: Swiftgram
-private func sgWrappedTranslateSingle(
-    text: String,
-    toLang: String,
-    `default`: Signal<(String, [MessageTextEntity])?, TranslationError>
-) -> Signal<(String, [MessageTextEntity])?, TranslationError> {
-    if SGSimpleSettings.shared.translationBackend == SGSimpleSettings.TranslationBackend.gtranslate.rawValue {
-        return gtranslate(text, toLang)
-            |> map { ($0, []) }
-            |> mapError { _ in .generic }
-    }
-
-    return `default`
-        |> `catch` { originalError in
-            gtranslate(text, toLang)
-                |> map { ($0, []) }
-                |> mapError { _ in originalError }
-        }
-}
-
-private func sgWrappedTranslateMultiple(
-    texts: [(String, [MessageTextEntity])],
-    toLang: String,
-    `default`: Signal<[(String, [MessageTextEntity])], TranslationError>
-) -> Signal<[(String, [MessageTextEntity])], TranslationError> {
-    if SGSimpleSettings.shared.translationBackend == SGSimpleSettings.TranslationBackend.gtranslate.rawValue {
-        let translatedSignals: [Signal<(String, [MessageTextEntity]), TranslationError>] = texts.map { (text, _) in
-            gtranslate(text, toLang)
-                |> map { ($0, []) }
-                |> mapError { _ in .generic }
-        }
-        return combineLatest(translatedSignals)
-    }
-
-    return `default`
-        |> `catch` { originalError in
-            let translatedSignals: [Signal<(String, [MessageTextEntity]), TranslationError>] = texts.map { (text, _) in
-                gtranslate(text, toLang)
-                    |> map { ($0, []) }
-                    |> mapError { _ in originalError }
-            }
-            return combineLatest(translatedSignals)
-        }
 }

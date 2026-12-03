@@ -179,14 +179,13 @@ final class ChatTranslationPanelNode: ASDisplayNode {
         let closeButtonSize = self.closeButton.measure(CGSize(width: 100.0, height: 100.0))
         self.closeButton.frame = CGRect(origin: CGPoint(x: width - contentRightInset - closeButtonSize.width, y: floorToScreenPixels((panelHeight - closeButtonSize.height) / 2.0)), size: closeButtonSize)
         
-        // MARK: Swiftgram
-        // if info.isPremium {
+        if info.isPremium {
             self.moreButton.isHidden = false
             self.closeButton.isHidden = true
-        /* } else {
+        } else {
             self.moreButton.isHidden = true
             self.closeButton.isHidden = false
-        }*/
+        }
         
         let buttonPadding: CGFloat = 10.0
         let buttonSpacing: CGFloat = 10.0
@@ -214,7 +213,7 @@ final class ChatTranslationPanelNode: ASDisplayNode {
         }
         let isPremium = info.isPremium
         
-        var translationAvailable = isPremium
+        var translationAvailable = isPremium || info.isNagramAutoTranslateEnabled
         if case let .channel(channel) = info.peer, channel.flags.contains(.autoTranslateEnabled) {
             translationAvailable = true
         }
@@ -233,12 +232,12 @@ final class ChatTranslationPanelNode: ASDisplayNode {
         
         let isPremium = info.isPremium
         
-        var translationAvailable = isPremium
+        var translationAvailable = isPremium || info.isNagramAutoTranslateEnabled
         if case let .channel(channel) = info.peer, channel.flags.contains(.autoTranslateEnabled) {
             translationAvailable = true
         }
         
-        if translationAvailable || true {
+        if translationAvailable {
             self.toggle()
         } else if !info.isActive {
             if !isPremium {
@@ -283,7 +282,7 @@ final class ChatTranslationPanelNode: ASDisplayNode {
         
         let items: Signal<ContextController.Items, NoError> = context.sharedContext.accountManager.sharedData(keys: [ApplicationSpecificSharedDataKeys.translationSettings])
         |> take(1)
-        |> map { sharedData -> ContextController.Items in
+        |> map { [weak self] sharedData -> ContextController.Items in
             let settings: TranslationSettings
             if let current = sharedData.entries[ApplicationSpecificSharedDataKeys.translationSettings]?.get(TranslationSettings.self) {
                 settings = current
@@ -443,7 +442,7 @@ private final class TranslationContextReferenceContentSource: ContextReferenceCo
     }
     
     func transitionInfo() -> ContextControllerReferenceViewInfo? {
-        return ContextControllerReferenceViewInfo(referenceView: self.sourceNode.view, contentAreaInScreenSpace: UIScreen.main.bounds)
+        return ContextControllerReferenceViewInfo(referenceView: self.sourceNode.view, contentAreaInScreenSpace: mainWindowScreenBounds)
     }
 }
 

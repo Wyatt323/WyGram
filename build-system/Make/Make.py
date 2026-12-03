@@ -16,11 +16,14 @@ from BuildConfiguration import CodesigningSource, GitCodesigningSource, Director
 import RemoteBuild
 import TartBuild
 import GenerateProfiles
+import ICUImportCheck
+import PostboxImportCheck
 
 
+# MARK: NAGRAM — Carry the main app entitlements through build configuration.
 class ResolvedCodesigningData:
-    def __init__(self, aps_environment, use_xcode_managed_codesigning):
-        self.aps_environment = aps_environment
+    def __init__(self, app_entitlements, use_xcode_managed_codesigning):
+        self.app_entitlements = app_entitlements
         self.use_xcode_managed_codesigning = use_xcode_managed_codesigning
 
 
@@ -46,6 +49,7 @@ class BazelCommandLine:
         self.show_actions = False
         self.enable_sandbox = False
         self.disable_provisioning_profiles = False
+        self.disable_extensions = False
         self.profile_swift = False
         self.embed_watch_app = False
         self.watch_api_id = None
@@ -79,13 +83,13 @@ class BazelCommandLine:
         self.common_build_args = [
         ]
 
-        num_threads = max(os.cpu_count() - 2, 2)
         self.common_debug_args = [
-            '--@build_bazel_rules_swift//swift:copt="-j"',
-            f'--@build_bazel_rules_swift//swift:copt="{num_threads}"',
         ]
 
         self.common_release_args = [
+            # Enable cross-crate link-time optimization for Rust targets.
+            '--@rules_rust//rust/settings:lto=fat',
+
             # https://github.com/bazelbuild/rules_swift
             # Enable whole module optimization.
             '--features=swift.opt_uses_wmo',
@@ -138,6 +142,10 @@ class BazelCommandLine:
     def set_disable_provisioning_profiles(self):
         self.disable_provisioning_profiles = True
 
+    # MARK: NAGRAM
+    def set_disable_extensions(self):
+        self.disable_extensions = True
+
     def set_profile_swift(self, value):
         self.profile_swift = value
 
@@ -151,7 +159,7 @@ class BazelCommandLine:
                 '--ios_multi_cpus=arm64',
 
                 # Always build universal Watch binaries.
-                '--watchos_cpus=armv7k,arm64_32'
+                '--watchos_cpus=arm64_32'
             ] + self.common_debug_args
         elif configuration == 'debug_sim_arm64':
             self.configuration_args = [
@@ -162,7 +170,7 @@ class BazelCommandLine:
                 '--ios_multi_cpus=sim_arm64',
 
                 # Always build universal Watch binaries.
-                '--watchos_cpus=armv7k,arm64_32'
+                '--watchos_cpus=arm64_32'
             ] + self.common_debug_args
         elif configuration == 'release_sim_arm64':
             self.configuration_args = [
@@ -173,8 +181,8 @@ class BazelCommandLine:
                 '--ios_multi_cpus=sim_arm64',
 
                 # Always build universal Watch binaries.
-                '--watchos_cpus=armv7k,arm64_32'
-            ] + self.common_release_args
+                '--watchos_cpus=arm64_32'
+            ] + self.common_debug_args
         elif configuration == 'release_arm64':
             self.configuration_args = [
                 # bazel optimized build configuration
@@ -184,7 +192,7 @@ class BazelCommandLine:
                 '--ios_multi_cpus=arm64',
 
                 # Always build universal Watch binaries.
-                '--watchos_cpus=armv7k,arm64_32',
+                '--watchos_cpus=arm64_32',
 
                 # Generate DSYM files when building.
                 '--apple_generate_dsym',
@@ -286,7 +294,7 @@ class BazelCommandLine:
         if self.custom_target is not None:
             combined_arguments += [self.custom_target]
         else:
-            combined_arguments += ['Telegram/WyGram']
+            combined_arguments += ['Telegram/Telegram']
 
         if self.continue_on_error:
             combined_arguments += ['--keep_going']
@@ -298,6 +306,9 @@ class BazelCommandLine:
 
         if self.disable_provisioning_profiles:
             combined_arguments += ['--//Telegram:disableProvisioningProfiles']
+        # MARK: NAGRAM
+        if self.disable_extensions:
+            combined_arguments += ['--//Telegram:disableExtensions']
 
         combined_arguments += self.common_args
         combined_arguments += self.common_build_args
@@ -322,7 +333,7 @@ class BazelCommandLine:
         print(subprocess.list2cmdline(combined_arguments))
         call_executable(combined_arguments)
 
-    def invoke_test(self, test_target='Tests/AllTests'):
+    def invoke_test(self, test_target='Tests/AllTests', test_filter=None):
         combined_arguments = [
             self.build_environment.bazel_path
         ]
@@ -333,6 +344,8 @@ class BazelCommandLine:
         combined_arguments += ['--test_output=errors']
 
         combined_arguments += [test_target]
+        if test_filter:
+            combined_arguments += ['--test_filter={}'.format(test_filter)]
 
         combined_arguments += self.common_args
         combined_arguments += self.common_build_args
@@ -383,47 +396,6 @@ class BazelCommandLine:
         combined_arguments += query_args
 
         print('TelegramBuild: running')
-        print(subprocess.list2cmdline(combined_arguments))
-        call_executable(combined_arguments)
-
-    def invoke_spm_build(self):
-        combined_arguments = [
-            self.build_environment.bazel_path
-        ]
-        combined_arguments += self.get_startup_bazel_arguments()
-        combined_arguments += ['build']
-
-        # Build the generate_spm target directly to get the dependency tree JSON
-        combined_arguments += ['//Telegram:spm_build_root']
-
-        if self.continue_on_error:
-            combined_arguments += ['--keep_going']
-        if self.show_actions:
-            combined_arguments += ['--subcommands']
-
-        if self.enable_sandbox:
-            combined_arguments += ['--spawn_strategy=sandboxed']
-
-        if self.disable_provisioning_profiles:
-            combined_arguments += ['--//Telegram:disableProvisioningProfiles']
-
-        combined_arguments += self.common_args
-        combined_arguments += self.common_build_args
-        combined_arguments += self.get_define_arguments()
-        combined_arguments += self.get_additional_build_arguments()
-
-        if self.remote_cache is not None:
-            combined_arguments += [
-                '--remote_cache={}'.format(self.remote_cache),
-                '--experimental_remote_downloader={}'.format(self.remote_cache)
-            ]
-        elif self.cache_dir is not None:
-            combined_arguments += [
-                '--disk_cache={path}'.format(path=self.cache_dir)
-            ]
-
-        combined_arguments += self.configuration_args
-
         print(subprocess.list2cmdline(combined_arguments))
         call_executable(combined_arguments)
 
@@ -484,8 +456,9 @@ def resolve_codesigning(arguments, base_path, build_configuration, provisioning_
         profile_source.copy_profiles_to_destination(destination_path=additional_codesigning_output_path + '/profiles')
         profile_source.copy_certificates_to_destination(destination_path=additional_codesigning_output_path + '/certs')
 
+    # MARK: NAGRAM
     return ResolvedCodesigningData(
-        aps_environment=profile_source.resolve_aps_environment(),
+        app_entitlements=profile_source.resolve_app_entitlements(),
         use_xcode_managed_codesigning=profile_source.use_xcode_managed_codesigning()
     )
 
@@ -517,12 +490,13 @@ def resolve_configuration(base_path, bazel_command_line: BazelCommandLine, argum
         provisioning_profiles_path=provisioning_path,
         additional_codesigning_output_path=additional_codesigning_output_path
     )
-    if codesigning_data.aps_environment is None:
+    # MARK: NAGRAM
+    if codesigning_data.app_entitlements is None:
         print('Could not find a valid aps-environment entitlement in the provided provisioning profiles')
         sys.exit(1)
 
     if bazel_command_line is not None:
-        build_configuration.write_to_variables_file(bazel_path=bazel_command_line.bazel, use_xcode_managed_codesigning=codesigning_data.use_xcode_managed_codesigning, aps_environment=codesigning_data.aps_environment, path=configuration_repository_path + '/variables.bzl')
+        build_configuration.write_to_variables_file(bazel_path=bazel_command_line.bazel, use_xcode_managed_codesigning=codesigning_data.use_xcode_managed_codesigning, app_entitlements=codesigning_data.app_entitlements, path=configuration_repository_path + '/variables.bzl')
 
     provisioning_profile_files = []
     for file_name in os.listdir(provisioning_path):
@@ -534,6 +508,311 @@ def resolve_configuration(base_path, bazel_command_line: BazelCommandLine, argum
         for file_name in provisioning_profile_files:
             file.write('    "{}",\n'.format(file_name))
         file.write('])\n')
+
+
+def patch_generated_xcodeproj_bazel_build_script(xcodeproj_path):
+    bazel_build_path = os.path.join(xcodeproj_path, "rules_xcodeproj/bazel/bazel_build.sh")
+    if not os.path.isfile(bazel_build_path):
+        return
+
+    with open(bazel_build_path, "r") as file:
+        contents = file.read()
+
+    marker = "# MARK: NAGRAM\n"
+    nagram_toolchain_block = (
+        marker
+        + "# Prefer the same toolchain path local.bazelrc forces, unless explicitly overridden.\n"
+        + "nagram_local_bazelrc=\"${SRCROOT:-$PWD}/local.bazelrc\"\n"
+        + "nagram_local_developer_dir=\"\"\n"
+        + "if [[ -f \"$nagram_local_bazelrc\" ]]; then\n"
+        + "  nagram_local_developer_dir=\"$(perl -ne '\n"
+        + "    next if /^\\s*#/;\n"
+        + "    if (/--repo_env=\"DEVELOPER_DIR=([^\"]+)\"/) { print \"$1\\n\"; }\n"
+        + "    elsif (/--repo_env=DEVELOPER_DIR=([^\\s]+)/) { print \"$1\\n\"; }\n"
+        + "  ' \"$nagram_local_bazelrc\" | tail -n 1)\"\n"
+        + "fi\n"
+        + "nagram_developer_dir=\"${NAGRAM_DEVELOPER_DIR:-${nagram_local_developer_dir:-$DEVELOPER_DIR}}\"\n"
+        + "if [[ ! -x \"$nagram_developer_dir/usr/bin/xcodebuild\" ]]; then\n"
+        + "  echo \"warning: Xcode developer dir '$nagram_developer_dir' from NAGRAM_DEVELOPER_DIR/local.bazelrc is invalid; using '$DEVELOPER_DIR'\" >&2\n"
+        + "  nagram_developer_dir=\"$DEVELOPER_DIR\"\n"
+        + "fi\n"
+        + "if [[ -n \"${NAGRAM_XCODE_PRODUCT_BUILD_VERSION:-}\" ]]; then\n"
+        + "  nagram_xcode_product_build_version=\"$NAGRAM_XCODE_PRODUCT_BUILD_VERSION\"\n"
+        + "else\n"
+        + "  nagram_xcode_product_build_version=\"$(\"$nagram_developer_dir/usr/bin/xcodebuild\" -version | awk '/Build version/ { print $3; exit }')\"\n"
+        + "  nagram_xcode_product_build_version=\"${nagram_xcode_product_build_version:-$XCODE_PRODUCT_BUILD_VERSION}\"\n"
+        + "fi\n\n"
+    )
+    legacy_nagram_toolchain_block = (
+        marker
+        + "# Keep the generated project on Xcode's normal toolchain by default.\n"
+        + "# Local machines can opt in to a different Bazel-resolved toolchain with NAGRAM_*.\n"
+        + "nagram_developer_dir=\"${NAGRAM_DEVELOPER_DIR:-$DEVELOPER_DIR}\"\n"
+        + "nagram_xcode_product_build_version=\"${NAGRAM_XCODE_PRODUCT_BUILD_VERSION:-$XCODE_PRODUCT_BUILD_VERSION}\"\n\n"
+    )
+    hardcoded_nagram_toolchain_block = (
+        marker
+        + "# Xcode 27 beta may be the GUI while Bazel still needs the local Xcode 26.5 CLI.\n"
+        + "# Prefer the same toolchain path local.bazelrc forces, unless explicitly overridden.\n"
+        + "nagram_default_developer_dir=\"/Applications/Xcode.app/Contents/Developer\"\n"
+        + "if [[ ! -x \"$nagram_default_developer_dir/usr/bin/xcodebuild\" ]]; then\n"
+        + "  nagram_default_developer_dir=\"$DEVELOPER_DIR\"\n"
+        + "fi\n"
+        + "nagram_developer_dir=\"${NAGRAM_DEVELOPER_DIR:-$nagram_default_developer_dir}\"\n"
+        + "if [[ -n \"${NAGRAM_XCODE_PRODUCT_BUILD_VERSION:-}\" ]]; then\n"
+        + "  nagram_xcode_product_build_version=\"$NAGRAM_XCODE_PRODUCT_BUILD_VERSION\"\n"
+        + "else\n"
+        + "  nagram_xcode_product_build_version=\"$(\"$nagram_developer_dir/usr/bin/xcodebuild\" -version | awk '/Build version/ { print $3; exit }')\"\n"
+        + "  nagram_xcode_product_build_version=\"${nagram_xcode_product_build_version:-$XCODE_PRODUCT_BUILD_VERSION}\"\n"
+        + "fi\n\n"
+    )
+    if marker not in contents:
+        contents = contents.replace(
+            "bazel_cmd=(\n",
+            nagram_toolchain_block
+            + "bazel_cmd=(\n"
+        )
+    else:
+        for old_block in (legacy_nagram_toolchain_block, hardcoded_nagram_toolchain_block):
+            if old_block in contents:
+                contents = contents.replace(old_block, nagram_toolchain_block, 1)
+                break
+
+    replacements = {
+        "\"--host_jvm_args=-Xdock:name=$DEVELOPER_DIR\"": "\"--host_jvm_args=-Xdock:name=$nagram_developer_dir\"",
+        "\"--xcode_version=$XCODE_PRODUCT_BUILD_VERSION\"": "\"--xcode_version=$nagram_xcode_product_build_version\"",
+        "\"--repo_env=DEVELOPER_DIR=$DEVELOPER_DIR\"": "\"--repo_env=DEVELOPER_DIR=$nagram_developer_dir\"",
+        "\"--repo_env=USE_CLANG_CL=$XCODE_PRODUCT_BUILD_VERSION\"": "\"--repo_env=USE_CLANG_CL=$nagram_xcode_product_build_version\"",
+        "\"--repo_env=XCODE_VERSION=$XCODE_PRODUCT_BUILD_VERSION\"": "\"--repo_env=XCODE_VERSION=$nagram_xcode_product_build_version\"",
+    }
+    for old, new in replacements.items():
+        contents = contents.replace(old, new)
+
+    with open(bazel_build_path, "w") as file:
+        file.write(contents)
+
+
+def patch_generated_xcodeproj_copy_outputs_script(xcodeproj_path):
+    copy_outputs_path = os.path.join(xcodeproj_path, "rules_xcodeproj/bazel/copy_outputs.sh")
+    if not os.path.isfile(copy_outputs_path):
+        return
+
+    with open(copy_outputs_path, "r") as file:
+        contents = file.read()
+
+    marker = "# MARK: NAGRAM\n"
+    if marker not in contents:
+        contents = contents.replace(
+            "      if [[ -n \"${TEST_HOST:-}\" ]]; then\n",
+            marker
+            + "      chmod -R u+w \"$TARGET_BUILD_DIR/$BAZEL_OUTPUTS_PRODUCT_BASENAME\" || true\n\n"
+            + "      if [[ \"${WRAPPER_EXTENSION:-}\" == \"framework\" && -n \"${PRODUCT_MODULE_NAME:-}\" ]]; then\n"
+            + "        mkdir -p \"$TARGET_BUILD_DIR/$WRAPPER_NAME/Modules/$PRODUCT_MODULE_NAME.swiftmodule\"\n"
+            + "      fi\n\n"
+            + "      if [[ -n \"${TEST_HOST:-}\" ]]; then\n",
+            1
+        )
+
+    os.chmod(copy_outputs_path, os.stat(copy_outputs_path).st_mode | 0o200)
+    with open(copy_outputs_path, "w") as file:
+        file.write(contents)
+
+
+def patch_generated_xcodeproj_calculate_output_groups_script(xcodeproj_path):
+    calculate_output_groups_path = os.path.join(xcodeproj_path, "rules_xcodeproj/bazel/calculate_output_groups.py")
+    if not os.path.isfile(calculate_output_groups_path):
+        return
+
+    with open(calculate_output_groups_path, "r") as file:
+        contents = file.read()
+
+    marker = "# MARK: NAGRAM\n"
+    if marker not in contents:
+        contents = contents.replace(
+            "\n\ndef _calculate_guid_labels_and_target_ids(base_objroot):\n",
+            "\n\n"
+            + marker
+            + "def _resolve_pif_base_objroot(base_objroot):\n"
+            + "    pif_cache = f\"{base_objroot}/XCBuildData/PIFCache\"\n"
+            + "    if os.path.exists(f\"{pif_cache}/project\") and os.path.exists(f\"{pif_cache}/target\"):\n"
+            + "        return base_objroot\n"
+            + "\n"
+            + "    archive_marker = \"/ArchiveIntermediates/\"\n"
+            + "    if archive_marker in base_objroot:\n"
+            + "        fallback_base_objroot = base_objroot.split(archive_marker, 1)[0]\n"
+            + "        fallback_pif_cache = f\"{fallback_base_objroot}/XCBuildData/PIFCache\"\n"
+            + "        if os.path.exists(f\"{fallback_pif_cache}/project\") and os.path.exists(f\"{fallback_pif_cache}/target\"):\n"
+            + "            print(\n"
+            + "                f\"note: PIFCache not found at {pif_cache}; using {fallback_pif_cache}\",\n"
+            + "                file = sys.stderr,\n"
+            + "            )\n"
+            + "            return fallback_base_objroot\n"
+            + "\n"
+            + "    return base_objroot\n"
+            + "\n\n"
+            + "def _calculate_guid_labels_and_target_ids(base_objroot):\n"
+            + "    base_objroot = _resolve_pif_base_objroot(base_objroot)\n",
+            1
+        )
+
+    os.chmod(calculate_output_groups_path, os.stat(calculate_output_groups_path).st_mode | 0o200)
+    with open(calculate_output_groups_path, "w") as file:
+        file.write(contents)
+
+
+def patch_generated_xcodeproj_generate_dependencies_script(xcodeproj_path):
+    generate_dependencies_path = os.path.join(xcodeproj_path, "rules_xcodeproj/bazel/generate_bazel_dependencies.sh")
+    if not os.path.isfile(generate_dependencies_path):
+        return
+
+    with open(generate_dependencies_path, "r") as file:
+        contents = file.read()
+
+    marker = "# MARK: NAGRAM\n"
+    if marker not in contents:
+        contents = contents.replace(
+            "# Async actions\n",
+            marker
+            + "swift_debug_settings_input=\"$BAZEL_INTEGRATION_DIR/$CONFIGURATION-swift_debug_settings.py\"\n"
+            + "swift_debug_settings_output=\"$OBJROOT/$CONFIGURATION/swift_debug_settings.py\"\n"
+            + "if [[ -f \"$swift_debug_settings_input\" ]]; then\n"
+            + "  mkdir -p \"${swift_debug_settings_output%/*}\"\n"
+            + "  perl -pe '\n"
+            + "    s/__BAZEL_XCODE_DEVELOPER_DIR__/\\$(DEVELOPER_DIR)/g;\n"
+            + "    s/__BAZEL_XCODE_SDKROOT__/\\$(SDKROOT)/g;\n"
+            + "    s/\n"
+            + "      \\$             # Match a dollar sign\n"
+            + "      (\\()?          # Optionally match an opening parenthesis and capture it\n"
+            + "      ([a-zA-Z_]\\w*) # Match a variable name and capture it\n"
+            + "      (?(1)\\))       # If an opening parenthesis was captured, match a closing parenthesis\n"
+            + "    /$ENV{$2}/gx;\n"
+            + "  ' \"$swift_debug_settings_input\" > \"$swift_debug_settings_output\"\n"
+            + "fi\n\n"
+            + "# Async actions\n",
+            1
+        )
+
+    os.chmod(generate_dependencies_path, os.stat(generate_dependencies_path).st_mode | 0o200)
+    with open(generate_dependencies_path, "w") as file:
+        file.write(contents)
+
+
+def patch_generated_xcodeproj_swift_debug_settings_phase(xcodeproj_path):
+    pbxproj_path = os.path.join(xcodeproj_path, "project.pbxproj")
+    if not os.path.isfile(pbxproj_path):
+        return
+
+    with open(pbxproj_path, "r") as file:
+        contents = file.read()
+
+    contents = contents.replace(
+        "\t\t\tbuildPhases = (\n"
+        "\t\t\t\tFF0100000000000000000004 /* Generate Bazel Dependencies */,\n"
+        "\t\t\t\tFF0100000000000000000005 /* Create swift_debug_settings.py */,\n"
+        "\t\t\t);\n",
+        "\t\t\tbuildPhases = (\n"
+        "\t\t\t\tFF0100000000000000000004 /* Generate Bazel Dependencies */,\n"
+        "\t\t\t);\n",
+        1
+    )
+
+    os.chmod(pbxproj_path, os.stat(pbxproj_path).st_mode | 0o200)
+    with open(pbxproj_path, "w") as file:
+        file.write(contents)
+
+
+def patch_generated_xcodeproj_archive_layout(xcodeproj_path):
+    pbxproj_path = os.path.join(xcodeproj_path, "project.pbxproj")
+    if not os.path.isfile(pbxproj_path):
+        return
+
+    with open(pbxproj_path, "r") as file:
+        contents = file.read()
+
+    default_install_path = '\t\t\t\tINSTALL_PATH = "$(BAZEL_PACKAGE_BIN_DIR)/$(TARGET_NAME)/bin";\n'
+    default_skip_install = default_install_path + "\t\t\t\tSKIP_INSTALL = YES;\n"
+    if default_skip_install not in contents:
+        contents = contents.replace(default_install_path, default_skip_install)
+
+    lines = contents.splitlines(keepends=True)
+    patched_lines = []
+    index = 0
+    while index < len(lines):
+        if lines[index] != "\t\t\tbuildSettings = {\n":
+            patched_lines.append(lines[index])
+            index += 1
+            continue
+
+        block = [lines[index]]
+        index += 1
+        while index < len(lines):
+            block.append(lines[index])
+            if lines[index] == "\t\t\t};\n":
+                index += 1
+                break
+            index += 1
+
+        if any('BAZEL_LABEL = "@@//Telegram:Telegram";' in line for line in block):
+            insertions = []
+            if not any("INSTALL_PATH = " in line for line in block):
+                insertions.append("\t\t\t\tINSTALL_PATH = /Applications;\n")
+            if not any("SKIP_INSTALL = " in line for line in block):
+                insertions.append("\t\t\t\tSKIP_INSTALL = NO;\n")
+            if insertions:
+                insert_index = len(block) - 1
+                for block_index, line in enumerate(block):
+                    if "IPHONEOS_DEPLOYMENT_TARGET = " in line:
+                        insert_index = block_index + 1
+                        break
+                block[insert_index:insert_index] = insertions
+
+        patched_lines.extend(block)
+
+    contents = "".join(patched_lines)
+
+    os.chmod(pbxproj_path, os.stat(pbxproj_path).st_mode | 0o200)
+    with open(pbxproj_path, "w") as file:
+        file.write(contents)
+
+
+def patch_generated_xcodeproj_telegram_scheme(xcodeproj_path):
+    scheme_path = os.path.join(xcodeproj_path, "xcshareddata/xcschemes/Telegram.xcscheme")
+    if not os.path.isfile(scheme_path):
+        return
+
+    with open(scheme_path, "r") as file:
+        contents = file.read()
+
+    contents = contents.replace(
+        'buildForArchiving = "NO"',
+        'buildForArchiving = "YES"',
+        1
+    )
+    contents = contents.replace(
+        '<ArchiveAction\n      buildConfiguration = "Debug"',
+        '<ArchiveAction\n      buildConfiguration = "Release"',
+        1
+    )
+
+    old_script = (
+        'scriptText = "mkdir -p &quot;${BUILD_MARKER_FILE%/*}&quot;&#10;'
+        'touch &quot;$BUILD_MARKER_FILE&quot;&#10;"'
+    )
+    new_script = (
+        'scriptText = "mkdir -p &quot;${BUILD_MARKER_FILE%/*}&quot;&#10;'
+        'touch &quot;$BUILD_MARKER_FILE&quot;&#10;'
+        '# MARK: NAGRAM&#10;'
+        '# Existing Bazel-copied framework bundles can be read-only and block Xcode Archive Info.plist writes.&#10;'
+        'if [[ -d &quot;${BUILD_ROOT:-}&quot; ]]; then&#10;'
+        '  find &quot;$BUILD_ROOT&quot; -path &quot;*/bazel-out/*&quot; -exec chmod u+w {} + || true&#10;'
+        'fi&#10;"'
+    )
+    if "# MARK: NAGRAM&#10;" not in contents:
+        contents = contents.replace(old_script, new_script, 1)
+
+    os.chmod(scheme_path, os.stat(scheme_path).st_mode | 0o200)
+    with open(scheme_path, "w") as file:
+        file.write(contents)
 
 
 def generate_project(bazel, arguments):
@@ -590,20 +869,13 @@ def generate_project(bazel, arguments):
         bazel_app_arguments=bazel_command_line.get_project_generation_arguments(),
         target_name=target_name
     )
-
-    if target_name == "Telegram":
-        run_executable_with_output('swift', arguments=[
-            'run',
-            '-c',
-            'release',
-            '--package-path',
-            'build-system/XcodeParse',
-            'XcodeParse',
-            '--project-path',
-            xcodeproj_path,
-            '--output-path',
-            'Telegram/Telegram.LSP.json'
-        ], check_result=True)
+    patch_generated_xcodeproj_bazel_build_script(xcodeproj_path)
+    patch_generated_xcodeproj_copy_outputs_script(xcodeproj_path)
+    patch_generated_xcodeproj_calculate_output_groups_script(xcodeproj_path)
+    patch_generated_xcodeproj_generate_dependencies_script(xcodeproj_path)
+    patch_generated_xcodeproj_swift_debug_settings_phase(xcodeproj_path)
+    patch_generated_xcodeproj_archive_layout(xcodeproj_path)
+    patch_generated_xcodeproj_telegram_scheme(xcodeproj_path)
 
     call_executable(['open', xcodeproj_path])
 
@@ -656,6 +928,9 @@ def resolve_watch_provisioning_profile(arguments, base_path):
 
 
 def build(bazel, arguments):
+    if PostboxImportCheck.run(os.getcwd()) != 0:
+        sys.exit(1)
+
     bazel_command_line = BazelCommandLine(
         bazel=bazel,
         override_bazel_version=arguments.overrideBazelVersion,
@@ -679,6 +954,7 @@ def build(bazel, arguments):
     )
 
     bazel_command_line.set_configuration(arguments.configuration)
+    # MARK: NAGRAM — WyGram packages are re-signed by the user in LCSign.
     if arguments.unsigned:
         if arguments.embedWatchApp:
             raise Exception('Unsigned IPA builds do not support the embedded watch app.')
@@ -697,6 +973,13 @@ def build(bazel, arguments):
             )
         else:
             print('TelegramBuild: warning: --embedWatchApp requires a device configuration (debug_arm64 or release_arm64); ignored for simulator builds.')
+    # MARK: NAGRAM
+    if arguments.disableProvisioningProfiles:
+        if arguments.configuration not in ('debug_sim_arm64', 'release_sim_arm64'):
+            raise Exception('--disableProvisioningProfiles is only valid for simulator configurations; device builds must keep provisioning profiles.')
+        bazel_command_line.set_disable_provisioning_profiles()
+    if arguments.disableExtensions:
+        bazel_command_line.set_disable_extensions()
     bazel_command_line.set_build_number(arguments.buildNumber)
     bazel_command_line.set_custom_target(arguments.target)
     bazel_command_line.set_continue_on_error(arguments.continueOnError)
@@ -708,26 +991,32 @@ def build(bazel, arguments):
 
     bazel_command_line.invoke_build()
 
+    # App Store review rejects a non-public libicucore function, and nothing before it does (ICUImportCheck.py).
+    # bazel-bin is this build's configuration now; a --target build makes no .ipa.
+    built_ipa_path = 'bazel-bin/Telegram/Telegram.ipa'
+    if os.path.exists(built_ipa_path) and ICUImportCheck.run([built_ipa_path]) != 0:
+        sys.exit(1)
+
     if arguments.outputBuildArtifactsPath is not None:
         artifacts_path = os.path.abspath(arguments.outputBuildArtifactsPath)
-        if os.path.exists(artifacts_path + '/WyGram.ipa'):
-            os.remove(artifacts_path + '/WyGram.ipa')
+        if os.path.exists(artifacts_path + '/Telegram.ipa'):
+            os.remove(artifacts_path + '/Telegram.ipa')
         if os.path.exists(artifacts_path + '/DSYMs'):
             shutil.rmtree(artifacts_path + '/DSYMs')
         os.makedirs(artifacts_path, exist_ok=True)
         os.makedirs(artifacts_path + '/DSYMs', exist_ok=True)
 
         built_ipa_path_prefix = 'bazel-bin/Telegram'
-        ipa_paths = glob.glob('{}/WyGram.ipa'.format(built_ipa_path_prefix))
+        ipa_paths = glob.glob('{}/Telegram.ipa'.format(built_ipa_path_prefix))
         if len(ipa_paths) == 0:
-            print(f'Could not find the IPA at {built_ipa_path_prefix}/WyGram.ipa')
+            print(f'Could not find the IPA at {built_ipa_path_prefix}/Telegram.ipa')
             sys.exit(1)
         elif len(ipa_paths) > 1:
             print('Multiple matching IPA files found: {}'.format(ipa_paths))
             sys.exit(1)
-        shutil.copyfile(ipa_paths[0], artifacts_path + '/WyGram.ipa')
+        shutil.copyfile(ipa_paths[0], artifacts_path + '/Telegram.ipa')
 
-        dsym_paths = glob.glob('bazel-bin/Telegram/*.dSYM') + glob.glob('bazel-out/watchos_arm64_32-opt-watchos-arm64_32-min7.0-applebin_watchos-ST-*/bin/Telegram/SwiftgramWatchApp_dsyms/*.dSYM') + glob.glob('bazel-out/watchos_armv7k-opt-watchos-armv7k-min7.0-applebin_watchos-ST-*/bin/Telegram/SwiftgramWatchApp_dsyms/*.dSYM')
+        dsym_paths = glob.glob('bazel-bin/Telegram/*.dSYM')
         for dsym_path in dsym_paths:
             file_name = os.path.basename(dsym_path)
             shutil.copytree(dsym_path, artifacts_path + '/DSYMs/{}'.format(file_name))
@@ -735,7 +1024,7 @@ def build(bazel, arguments):
         os.chdir(artifacts_path)
         run_executable_with_output('zip', arguments=[
             '-r',
-            'WyGram.DSYMs.zip',
+            'Telegram.DSYMs.zip',
             './DSYMs'
         ], check_result=True)
         os.chdir(previous_directory)
@@ -743,6 +1032,9 @@ def build(bazel, arguments):
 
 
 def test(bazel, arguments):
+    if PostboxImportCheck.run(os.getcwd()) != 0:
+        sys.exit(1)
+
     bazel_command_line = BazelCommandLine(
         bazel=bazel,
         override_bazel_version=arguments.overrideBazelVersion,
@@ -765,7 +1057,7 @@ def test(bazel, arguments):
     bazel_command_line.set_configuration('debug_sim_arm64')
     bazel_command_line.set_build_number('10000')
 
-    bazel_command_line.invoke_test(test_target=arguments.target)
+    bazel_command_line.invoke_test(test_target=arguments.target, test_filter=arguments.testFilter)
 
 
 def query(bazel, arguments):
@@ -798,34 +1090,66 @@ def query(bazel, arguments):
     bazel_command_line.invoke_query(query_args)
 
 
-def build_spm(bazel, arguments):
-    bazel_command_line = BazelCommandLine(
-        bazel=bazel,
-        override_bazel_version=arguments.overrideBazelVersion,
-        override_xcode_version=arguments.overrideXcodeVersion,
-        bazel_user_root=arguments.bazelUserRoot
+def add_remote_watch_arguments(current_parser):
+    """The watch app flags of a build that runs in another environment (remote-build, vm-build)."""
+    current_parser.add_argument(
+        '--embedWatchApp',
+        action='store_true',
+        default=False,
+        help='Embed the tgwatch watch app (from the in-repo Telegram/WatchApp snapshot) under Watch/ in the remote device build.'
+    )
+    current_parser.add_argument(
+        '--watchApiId',
+        required=False,
+        type=str,
+        help='TG_API_ID for the watch build.',
+        metavar='api_id'
+    )
+    current_parser.add_argument(
+        '--watchApiHash',
+        required=False,
+        type=str,
+        help='TG_API_HASH for the watch build.',
+        metavar='api_hash'
+    )
+    current_parser.add_argument(
+        '--watchSigningIdentity',
+        required=False,
+        type=str,
+        help='Codesigning identity (SHA1 hash) for the watch app. The matching certificate must be present in the uploaded codesigning material.',
+        metavar='identity'
+    )
+    current_parser.add_argument(
+        '--watchProvisioningProfile',
+        required=False,
+        type=str,
+        help='Local absolute path to the watchkitapp .mobileprovision file; uploaded to the remote build environment.',
+        metavar='path'
     )
 
-    if arguments.cacheDir is not None:
-        bazel_command_line.add_cache_dir(arguments.cacheDir)
-    elif arguments.cacheHost is not None:
-        bazel_command_line.add_remote_cache(arguments.cacheHost)
 
-    resolve_configuration(
-        base_path=os.getcwd(),
-        bazel_command_line=bazel_command_line,
-        arguments=arguments,
-        additional_codesigning_output_path=None
+def prepare_remote_watch_inputs(arguments, remote_input_path):
+    """Validates the watch flags of a remote build and stages the watch provisioning profile with the other
+    build inputs. Returns the profile's path in the guest, or None."""
+    if not arguments.embedWatchApp:
+        return None
+    if arguments.watchApiId is None or arguments.watchApiHash is None:
+        raise Exception('--embedWatchApp requires --watchApiId and --watchApiHash (the embedded watch app build needs API credentials).')
+    if arguments.watchProvisioningProfile is None:
+        return None
+    shutil.copyfile(arguments.watchProvisioningProfile, remote_input_path + '/watch_provisioning_profile.mobileprovision')
+    # remote_input_path is uploaded to the guest as $HOME/telegram-build-input.
+    return '$HOME/telegram-build-input/watch_provisioning_profile.mobileprovision'
+
+
+def add_vm_lock_arguments(current_parser):
+    current_parser.add_argument(
+        '--waitForLock',
+        action='store_true',
+        default=False,
+        help='Wait for another VM job on this host to finish instead of failing at once. Only one build VM runs at a time per host.'
     )
 
-    bazel_command_line.set_configuration(arguments.configuration)
-    bazel_command_line.set_build_number(arguments.buildNumber)
-    bazel_command_line.set_continue_on_error(False)
-    bazel_command_line.set_show_actions(False)
-    bazel_command_line.set_enable_sandbox(False)
-    bazel_command_line.set_split_swiftmodules(False)
-
-    bazel_command_line.invoke_spm_build()
 
 def add_codesigning_common_arguments(current_parser: argparse.ArgumentParser):
     configuration_group = current_parser.add_mutually_exclusive_group(required=True)
@@ -971,6 +1295,12 @@ if __name__ == '__main__':
         default='Tests/AllTests',
         help='Bazel test target to run (default: Tests/AllTests, the full suite).'
     )
+    testParser.add_argument(
+        '--testFilter',
+        type=str,
+        default=None,
+        help='Run only the matching tests (bazel --test_filter; for an ios_unit_test, Class or Class/testMethod).'
+    )
 
     generateProjectParser = subparsers.add_parser('generateProject', help='Generate Xcode project')
     generateProjectParser.add_argument(
@@ -1035,12 +1365,6 @@ if __name__ == '__main__':
     )
 
     buildParser = subparsers.add_parser('build', help='Build the app')
-    buildParser.add_argument(
-        '--unsigned',
-        action='store_true',
-        default=False,
-        help='Build an unsigned IPA for later signing; use --xcodeManagedCodesigning without installed profiles.'
-    )
     buildParser.add_argument(
         '--buildNumber',
         required=True,
@@ -1109,6 +1433,26 @@ if __name__ == '__main__':
         default=False,
         help='Respect MODULE.bazel.lock.'
     )
+    # MARK: NAGRAM — explicit later-signing mode keeps all app extensions.
+    buildParser.add_argument(
+        '--unsigned',
+        action='store_true',
+        default=False,
+        help='Build an IPA for later signing in LCSign. Keeps all extensions and uses no personal signing material.'
+    )
+    # MARK: NAGRAM
+    buildParser.add_argument(
+        '--disableProvisioningProfiles',
+        action='store_true',
+        default=False,
+        help='Build for simulator without codesigning identities or provisioning profiles. Rejected for device configurations.'
+    )
+    buildParser.add_argument(
+        '--disableExtensions',
+        action='store_true',
+        default=False,
+        help='Build without app extensions.'
+    )
     buildParser.add_argument(
         '--embedWatchApp',
         action='store_true',
@@ -1172,40 +1516,7 @@ if __name__ == '__main__':
         type=str,
         help='Bazel remote cache host address.'
     )
-    remote_build_parser.add_argument(
-        '--embedWatchApp',
-        action='store_true',
-        default=False,
-        help='Embed the tgwatch watch app (from the in-repo Telegram/WatchApp snapshot) under Watch/ in the remote device build.'
-    )
-    remote_build_parser.add_argument(
-        '--watchApiId',
-        required=False,
-        type=str,
-        help='TG_API_ID for the watch build.',
-        metavar='api_id'
-    )
-    remote_build_parser.add_argument(
-        '--watchApiHash',
-        required=False,
-        type=str,
-        help='TG_API_HASH for the watch build.',
-        metavar='api_hash'
-    )
-    remote_build_parser.add_argument(
-        '--watchSigningIdentity',
-        required=False,
-        type=str,
-        help='Codesigning identity (SHA1 hash) for the watch app. The matching certificate must be present in the uploaded codesigning material.',
-        metavar='identity'
-    )
-    remote_build_parser.add_argument(
-        '--watchProvisioningProfile',
-        required=False,
-        type=str,
-        help='Local absolute path to the watchkitapp .mobileprovision file; uploaded to the remote build environment.',
-        metavar='path'
-    )
+    add_remote_watch_arguments(remote_build_parser)
 
     vm_build_parser = subparsers.add_parser('vm-build', help='Build the app using a VM.')
     add_codesigning_common_arguments(vm_build_parser)
@@ -1223,6 +1534,35 @@ if __name__ == '__main__':
         type=str,
         help='Bazel remote cache host address.'
     )
+    vm_build_parser.add_argument(
+        '--vmImage',
+        required=False,
+        type=str,
+        help='Name of the Tart image to clone. Defaults to macos-<macos_version>-xcode-<xcode_version> as declared in versions.json.',
+        metavar='name'
+    )
+    vm_build_parser.add_argument(
+        '--persistentVM',
+        action='store_true',
+        default=False,
+        help='Reuse the VM named by --vmImage instead of cloning a throwaway copy of it. The VM is booted in place and kept afterwards, so its guest-side bazel cache and source tree survive between builds.'
+    )
+    vm_build_parser.add_argument(
+        '--vmCpu',
+        required=False,
+        type=int,
+        help='Number of CPUs to give the ephemeral VM clone. Defaults to the host CPU count minus one. Not valid with --persistentVM, which uses the VM as it is configured.',
+        metavar='n'
+    )
+    vm_build_parser.add_argument(
+        '--vmMemory',
+        required=False,
+        type=int,
+        help='Memory in megabytes to give the ephemeral VM clone. Defaults to half of host memory, capped at 32 GB. Not valid with --persistentVM, which uses the VM as it is configured.',
+        metavar='megabytes'
+    )
+    add_remote_watch_arguments(vm_build_parser)
+    add_vm_lock_arguments(vm_build_parser)
 
     generate_profiles_build_parser = subparsers.add_parser('generate-verification-profiles', help='Generate provisioning profiles that can be used to build a veritication IPA.')
     add_codesigning_common_arguments(generate_profiles_build_parser)
@@ -1292,6 +1632,44 @@ if __name__ == '__main__':
         help='Path to IPA 2 file.'
     )
 
+    vm_deploy_testflight_parser = subparsers.add_parser('vm-deploy-testflight', help='Upload an IPA to TestFlight from a VM.')
+    vm_deploy_testflight_parser.add_argument(
+        '--ipa',
+        required=True,
+        type=str,
+        help='Path to IPA file.'
+    )
+    vm_deploy_testflight_parser.add_argument(
+        '--vmImage',
+        required=False,
+        type=str,
+        help='Name of the Tart image to clone. Defaults to macos-<macos_version>-xcode-<deploy_xcode_version> as declared in versions.json.',
+        metavar='name'
+    )
+    add_vm_lock_arguments(vm_deploy_testflight_parser)
+
+    vm_ipadiff_parser = subparsers.add_parser('vm-ipa-diff', help='Execute ipa-diff in a VM.')
+    vm_ipadiff_parser.add_argument(
+        '--ipa1',
+        required=True,
+        type=str,
+        help='Path to IPA 1 file.'
+    )
+    vm_ipadiff_parser.add_argument(
+        '--ipa2',
+        required=True,
+        type=str,
+        help='Path to IPA 2 file.'
+    )
+    vm_ipadiff_parser.add_argument(
+        '--vmImage',
+        required=False,
+        type=str,
+        help='Name of the Tart image to clone. Defaults to macos-<macos_version>-xcode-<xcode_version> as declared in versions.json.',
+        metavar='name'
+    )
+    add_vm_lock_arguments(vm_ipadiff_parser)
+
     query_parser = subparsers.add_parser('query', help='Run arbitrary bazel queries')
     # Configuration is optional for queries
     query_parser.add_argument(
@@ -1359,28 +1737,6 @@ if __name__ == '__main__':
         metavar='query_string'
     )
 
-    spm_parser = subparsers.add_parser('spm', help='Generate SPM package (outputs bazel-bin/Telegram/spm_build_root_modules.json)')
-    spm_parser.add_argument(
-        '--buildNumber',
-        required=False,
-        type=int,
-        default=10000,
-        help='Build number.',
-        metavar='number'
-    )
-    spm_parser.add_argument(
-        '--configuration',
-        choices=[
-            'debug_arm64',
-            'debug_sim_arm64',
-            'release_sim_arm64',
-            'release_arm64',
-        ],
-        required=True,
-        help='Build configuration'
-    )
-    add_codesigning_common_arguments(spm_parser)
-
     if len(sys.argv) < 2:
         parser.print_help()
         sys.exit(1)
@@ -1426,14 +1782,7 @@ if __name__ == '__main__':
             
             shutil.copyfile(args.configurationPath, remote_input_path + '/configuration.json')
 
-            watch_provisioning_profile_remote_path = None
-            if args.embedWatchApp:
-                if args.watchApiId is None or args.watchApiHash is None:
-                    raise Exception('--embedWatchApp requires --watchApiId and --watchApiHash (the embedded watch app build needs API credentials).')
-                if args.watchProvisioningProfile is not None:
-                    shutil.copyfile(args.watchProvisioningProfile, remote_input_path + '/watch_provisioning_profile.mobileprovision')
-                    # remote_input_path is uploaded to the guest as $HOME/telegram-build-input.
-                    watch_provisioning_profile_remote_path = '$HOME/telegram-build-input/watch_provisioning_profile.mobileprovision'
+            watch_provisioning_profile_remote_path = prepare_remote_watch_inputs(arguments=args, remote_input_path=remote_input_path)
 
             RemoteBuild.remote_build_darwin_containers(
                 darwin_containers_path=args.darwinContainers,
@@ -1449,31 +1798,61 @@ if __name__ == '__main__':
                 watch_provisioning_profile_remote_path=watch_provisioning_profile_remote_path
             )
         elif args.commandName == 'vm-build':
+            # Checked before the codesigning repository work below, so a bad combination
+            # fails at once instead of after a git checkout.
+            if args.persistentVM and (args.vmCpu is not None or args.vmMemory is not None):
+                raise Exception('--vmCpu and --vmMemory are not valid with --persistentVM: a persistent VM is used as it is configured.')
+            if args.embedWatchApp and (args.watchApiId is None or args.watchApiHash is None):
+                raise Exception('--embedWatchApp requires --watchApiId and --watchApiHash (the embedded watch app build needs API credentials).')
+
             base_path = os.getcwd()
-            remote_input_path = '{}/build-input/remote-input'.format(base_path)
-            if os.path.exists(remote_input_path):
-                shutil.rmtree(remote_input_path)
-            os.makedirs(remote_input_path)
-            os.makedirs(remote_input_path + '/certs')
-            os.makedirs(remote_input_path + '/profiles')
+            versions = BuildEnvironmentVersions(base_path=base_path)
 
-            versions = BuildEnvironmentVersions(base_path=os.getcwd())
+            # The lock is taken here, not inside remote_build_tart, because everything
+            # below shares state between runs: build-input/remote-input is deleted and
+            # rebuilt, and resolve_configuration checks out the codesigning repository.
+            # A second vm-build does all of that before it discovers it is refused, so a
+            # late lock let a refused run empty the certificates directory underneath a
+            # build that was already rsyncing it into its VM.
+            with TartBuild.exclusive_vm_build(
+                target=args.vmImage if args.vmImage is not None else TartBuild.default_vm_image_name(versions.macos_version, versions.xcode_version),
+                mode='persistent' if args.persistentVM else 'ephemeral',
+                wait=args.waitForLock
+            ):
+                remote_input_path = '{}/build-input/remote-input'.format(base_path)
+                if os.path.exists(remote_input_path):
+                    shutil.rmtree(remote_input_path)
+                os.makedirs(remote_input_path)
+                os.makedirs(remote_input_path + '/certs')
+                os.makedirs(remote_input_path + '/profiles')
 
-            resolve_configuration(
-                base_path=os.getcwd(),
-                bazel_command_line=None,
-                arguments=args,
-                additional_codesigning_output_path=remote_input_path
-            )
-            
-            shutil.copyfile(args.configurationPath, remote_input_path + '/configuration.json')
+                resolve_configuration(
+                    base_path=os.getcwd(),
+                    bazel_command_line=None,
+                    arguments=args,
+                    additional_codesigning_output_path=remote_input_path
+                )
 
-            TartBuild.remote_build_tart(
-                macos_version=versions.macos_version,
-                bazel_cache_host=args.cacheHost,
-                configuration=args.configuration,
-                build_input_data_path=remote_input_path
-            )
+                shutil.copyfile(args.configurationPath, remote_input_path + '/configuration.json')
+
+                watch_provisioning_profile_remote_path = prepare_remote_watch_inputs(arguments=args, remote_input_path=remote_input_path)
+
+                TartBuild.remote_build_tart(
+                    macos_version=versions.macos_version,
+                    bazel_cache_host=args.cacheHost,
+                    configuration=args.configuration,
+                    build_input_data_path=remote_input_path,
+                    vm_image=args.vmImage,
+                    override_xcode_version=args.overrideXcodeVersion,
+                    ephemeral_vm=not args.persistentVM,
+                    vm_cpu=args.vmCpu,
+                    vm_memory=args.vmMemory,
+                    embed_watch_app=args.embedWatchApp,
+                    watch_api_id=args.watchApiId,
+                    watch_api_hash=args.watchApiHash,
+                    watch_signing_identity=args.watchSigningIdentity,
+                    watch_provisioning_profile_remote_path=watch_provisioning_profile_remote_path
+                )
         elif args.commandName == 'generate-verification-profiles':
             base_path = os.getcwd()
             remote_input_path = '{}/build-input/remote-input'.format(base_path)
@@ -1525,13 +1904,47 @@ if __name__ == '__main__':
                 ipa1_path=args.ipa1,
                 ipa2_path=args.ipa2
             )
+        elif args.commandName == 'vm-deploy-testflight':
+            env = os.environ
+            if 'APPSTORE_CONNECT_USERNAME' not in env:
+                print('APPSTORE_CONNECT_USERNAME environment variable is not set')
+                sys.exit(1)
+            if 'APPSTORE_CONNECT_PASSWORD' not in env:
+                print('APPSTORE_CONNECT_PASSWORD environment variable is not set')
+                sys.exit(1)
+
+            versions = BuildEnvironmentVersions(base_path=os.getcwd())
+            # Uploads use their own Xcode (versions.json "deploy_xcode"), as the darwin-containers path did.
+            deploy_xcode_version = TartBuild.deploy_xcode_version()
+            vm_image = args.vmImage if args.vmImage is not None else TartBuild.default_vm_image_name(versions.macos_version, deploy_xcode_version)
+
+            with TartBuild.exclusive_vm_build(target=vm_image, mode='ephemeral', wait=args.waitForLock):
+                TartBuild.remote_deploy_testflight_tart(
+                    vm_image=vm_image,
+                    ipa_path=args.ipa,
+                    username=env['APPSTORE_CONNECT_USERNAME'],
+                    password=env['APPSTORE_CONNECT_PASSWORD']
+                )
+        elif args.commandName == 'vm-ipa-diff':
+            versions = BuildEnvironmentVersions(base_path=os.getcwd())
+            vm_image = args.vmImage if args.vmImage is not None else TartBuild.default_vm_image_name(versions.macos_version, versions.xcode_version)
+
+            with TartBuild.exclusive_vm_build(target=vm_image, mode='ephemeral', wait=args.waitForLock):
+                TartBuild.remote_ipa_diff_tart(
+                    vm_image=vm_image,
+                    ipa1_path=args.ipa1,
+                    ipa2_path=args.ipa2
+                )
         elif args.commandName == 'test':
             test(bazel=bazel_path, arguments=args)
         elif args.commandName == 'query':
             query(bazel=bazel_path, arguments=args)
-        elif args.commandName == 'spm':
-            build_spm(bazel=bazel_path, arguments=args)
         else:
             raise Exception('Unknown command')
+    except TartBuild.TartBuildError as e:
+        # Refusing a second concurrent vm-build is a routine outcome, not a crash;
+        # a stack trace buries the one line the user needs to act on.
+        print('error: {}'.format(e), file=sys.stderr)
+        sys.exit(1)
     except KeyboardInterrupt:
         pass

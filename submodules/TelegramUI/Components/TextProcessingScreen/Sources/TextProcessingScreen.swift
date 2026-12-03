@@ -50,6 +50,14 @@ final class TextProcessingContentComponent: Component {
     let previewIconFile: TelegramMediaFile?
     let styles: [TextProcessingScreen.Style]
     let inputText: ComposedRichMessage
+    let messageId: EngineMessage.Id? // MARK: NAGRAM — chat context for manual translation.
+    // MARK: NAGRAM — A rich preview belongs to the source message or the draft's destination.
+    var sensitiveMediaPeerId: EnginePeer.Id? {
+        if case let .edit(draftPeerId, _, _, sendActions) = self.mode {
+            return sendActions?.peerId ?? draftPeerId ?? self.messageId?.peerId
+        }
+        return self.messageId?.peerId
+    }
     let initialEditState: TextProcessingScreen.EditState?
     let ignoredTranslationLanguages: [String]
     let shouldDisplayStyleNotice: Bool
@@ -70,6 +78,7 @@ final class TextProcessingContentComponent: Component {
         previewIconFile: TelegramMediaFile?,
         styles: [TextProcessingScreen.Style],
         inputText: ComposedRichMessage,
+        messageId: EngineMessage.Id?,
         initialEditState: TextProcessingScreen.EditState?,
         ignoredTranslationLanguages: [String],
         shouldDisplayStyleNotice: Bool,
@@ -89,6 +98,7 @@ final class TextProcessingContentComponent: Component {
         self.mode = mode
         self.previewIconFile = previewIconFile
         self.inputText = inputText
+        self.messageId = messageId
         self.initialEditState = initialEditState
         self.ignoredTranslationLanguages = ignoredTranslationLanguages
         self.shouldDisplayStyleNotice = shouldDisplayStyleNotice
@@ -266,7 +276,7 @@ final class TextProcessingContentComponent: Component {
             guard let slug = style.slug else {
                 return
             }
-            let shareController = component.context.sharedContext.makeShareController(context: component.context, params: ShareControllerParams(
+            let shareController = component.context.sharedContext.makeShareScreen(context: component.context, params: ShareControllerParams(
                 subject: .url("https://t.me/addstyle/\(slug)"),
                 completed: { [weak self] peerIds in
                     Task { @MainActor in
@@ -434,11 +444,11 @@ final class TextProcessingContentComponent: Component {
                 }
                 
                 func takeView() -> ContextControllerTakeViewInfo? {
-                    return ContextControllerTakeViewInfo(containingItem: .view(self.contentView), contentAreaInScreenSpace: UIScreen.main.bounds)
+                    return ContextControllerTakeViewInfo(containingItem: .view(self.contentView), contentAreaInScreenSpace: mainWindowScreenBounds)
                 }
                 
                 func putBack() -> ContextControllerPutBackViewInfo? {
-                    return ContextControllerPutBackViewInfo(contentAreaInScreenSpace: UIScreen.main.bounds)
+                    return ContextControllerPutBackViewInfo(contentAreaInScreenSpace: mainWindowScreenBounds)
                 }
             }
             
@@ -790,7 +800,10 @@ final class TextProcessingContentComponent: Component {
                         items: tabs,
                         search: nil,
                         selectedId: currentModeId,
-                        outerInsets: UIEdgeInsets()
+                        outerInsets: UIEdgeInsets(),
+                        axis: .horizontal,
+                        isCompact: false,
+                        usesSystemLayout: false
                     )),
                     environment: {},
                     containerSize: CGSize(width: availableSize.width - sideInset * 2.0, height: 62.0)
@@ -832,6 +845,8 @@ final class TextProcessingContentComponent: Component {
                     styles: component.styles,
                     externalState: self.translateState,
                     inputText: component.inputText,
+                    messageId: component.messageId,
+                    sensitiveMediaPeerId: component.sensitiveMediaPeerId, // MARK: NAGRAM
                     mode: .translate(ignoredLanguages: component.ignoredTranslationLanguages),
                     appliedPrompt: nil,
                     copyAction: component.copyCurrentResult,
@@ -892,6 +907,8 @@ final class TextProcessingContentComponent: Component {
                     styles: component.styles,
                     externalState: self.stylizeState,
                     inputText: inputText,
+                    messageId: component.messageId,
+                    sensitiveMediaPeerId: component.sensitiveMediaPeerId, // MARK: NAGRAM
                     mode: mappedMode,
                     appliedPrompt: mappedAppliedPrompt,
                     copyAction: component.copyCurrentResult,
@@ -1014,6 +1031,8 @@ final class TextProcessingContentComponent: Component {
                     styles: component.styles,
                     externalState: self.fixState,
                     inputText: component.inputText,
+                    messageId: component.messageId,
+                    sensitiveMediaPeerId: component.sensitiveMediaPeerId, // MARK: NAGRAM
                     mode: .fix,
                     appliedPrompt: nil,
                     copyAction: component.copyCurrentResult,
@@ -1309,6 +1328,7 @@ private final class TextProcessingSheetComponent: Component {
     let ignoredTranslationLanguages: [String]
     let initialStyles: [TextProcessingScreen.Style]
     let inputText: ComposedRichMessage
+    let messageId: EngineMessage.Id? // MARK: NAGRAM — chat context for manual translation.
     let initialEditState: TextProcessingScreen.EditState?
     let shouldDisplayStyleNotice: Bool
     let previewIconFile: TelegramMediaFile?
@@ -1321,6 +1341,7 @@ private final class TextProcessingSheetComponent: Component {
         ignoredTranslationLanguages: [String],
         initialStyles: [TextProcessingScreen.Style],
         inputText: ComposedRichMessage,
+        messageId: EngineMessage.Id?,
         initialEditState: TextProcessingScreen.EditState?,
         shouldDisplayStyleNotice: Bool,
         previewIconFile: TelegramMediaFile?,
@@ -1332,6 +1353,7 @@ private final class TextProcessingSheetComponent: Component {
         self.ignoredTranslationLanguages = ignoredTranslationLanguages
         self.initialStyles = initialStyles
         self.inputText = inputText
+        self.messageId = messageId
         self.initialEditState = initialEditState
         self.shouldDisplayStyleNotice = shouldDisplayStyleNotice
         self.previewIconFile = previewIconFile
@@ -1749,6 +1771,7 @@ private final class TextProcessingSheetComponent: Component {
                         previewIconFile: component.previewIconFile,
                         styles: self.styles,
                         inputText: component.inputText,
+                        messageId: component.messageId,
                         initialEditState: component.initialEditState,
                         ignoredTranslationLanguages: component.ignoredTranslationLanguages,
                         shouldDisplayStyleNotice: component.shouldDisplayStyleNotice,
@@ -1933,7 +1956,7 @@ private final class TextProcessingSheetComponent: Component {
                         metrics: environmentValue.metrics,
                         deviceMetrics: environmentValue.deviceMetrics,
                         isDisplaying: environmentValue.isVisible,
-                        isCentered: environmentValue.metrics.widthClass == .regular,
+                        isCentered: environmentValue.presentsFloatingPanels,
                         screenSize: availableSize,
                         regularMetricsSize: nil,
                         dismiss: { animated in
@@ -1953,6 +1976,8 @@ private final class TextProcessingSheetComponent: Component {
             
             if self.contentExternalState.nonPremiumFloodTriggered {
                 let sideInset: CGFloat = 8.0
+                // Narrower on a regular-width layout, centred.
+                let toastBand = toastFrame(CGRect(x: sideInset, y: 0.0, width: availableSize.width - sideInset * 2.0, height: 0.0), metrics: environmentValue.metrics)
                 
                 let toast: ComponentView<Empty>
                 var toastTransition = transition
@@ -1988,7 +2013,7 @@ private final class TextProcessingSheetComponent: Component {
                         iconSpacing: 12.0
                     )),
                     environment: {},
-                    containerSize: CGSize(width: availableSize.width - sideInset * 2.0, height: availableSize.height)
+                    containerSize: CGSize(width: toastBand.width, height: availableSize.height)
                 )
                 if let toastView = toast.view {
                     if toastView.superview == nil, let sheetView = self.sheet.view as? ResizableSheetComponent<ViewControllerComponentContainer.Environment>.View {
@@ -2001,7 +2026,7 @@ private final class TextProcessingSheetComponent: Component {
                             iconView.playOnce()
                         }
                     }
-                    toastTransition.setFrame(view: toastView, frame: CGRect(origin: CGPoint(x: sideInset, y: availableSize.height - 94.0 - toastSize.height), size: toastSize))
+                    toastTransition.setFrame(view: toastView, frame: CGRect(origin: CGPoint(x: toastBand.minX, y: availableSize.height - 94.0 - toastSize.height), size: toastSize))
                 }
             } else {
                 if let toast = self.toast {
@@ -2016,6 +2041,8 @@ private final class TextProcessingSheetComponent: Component {
             
             if let styleCreatedToastData = self.styleCreatedToastData, !self.contentExternalState.nonPremiumFloodTriggered {
                 let sideInset: CGFloat = 8.0
+                // Narrower on a regular-width layout, centred.
+                let toastBand = toastFrame(CGRect(x: sideInset, y: 0.0, width: availableSize.width - sideInset * 2.0, height: 0.0), metrics: environmentValue.metrics)
                 
                 let styleCreatedToast: ComponentView<Empty>
                 var styleCreatedToastTransition = transition
@@ -2059,7 +2086,7 @@ private final class TextProcessingSheetComponent: Component {
                         iconSpacing: 12.0
                     )),
                     environment: {},
-                    containerSize: CGSize(width: availableSize.width - sideInset * 2.0, height: availableSize.height)
+                    containerSize: CGSize(width: toastBand.width, height: availableSize.height)
                 )
                 if let styleCreatedToastView = styleCreatedToast.view {
                     if styleCreatedToastView.superview == nil, let sheetView = self.sheet.view as? ResizableSheetComponent<ViewControllerComponentContainer.Environment>.View {
@@ -2068,7 +2095,7 @@ private final class TextProcessingSheetComponent: Component {
                             styleCreatedToastView.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.25)
                         }
                     }
-                    styleCreatedToastTransition.setFrame(view: styleCreatedToastView, frame: CGRect(origin: CGPoint(x: sideInset, y: availableSize.height - 94.0 - styleCreatedToastSize.height), size: styleCreatedToastSize))
+                    styleCreatedToastTransition.setFrame(view: styleCreatedToastView, frame: CGRect(origin: CGPoint(x: toastBand.minX, y: availableSize.height - 94.0 - styleCreatedToastSize.height), size: styleCreatedToastSize))
                 }
             } else {
                 if let styleCreatedToast = self.styleCreatedToast {
@@ -2083,6 +2110,8 @@ private final class TextProcessingSheetComponent: Component {
             
             if let customToastData = self.customToastData, !self.contentExternalState.nonPremiumFloodTriggered, self.styleCreatedToastData == nil {
                 let sideInset: CGFloat = 8.0
+                // Narrower on a regular-width layout, centred.
+                let toastBand = toastFrame(CGRect(x: sideInset, y: 0.0, width: availableSize.width - sideInset * 2.0, height: 0.0), metrics: environmentValue.metrics)
                 
                 let customToast: ComponentView<Empty>
                 var customToastTransition = transition
@@ -2115,7 +2144,7 @@ private final class TextProcessingSheetComponent: Component {
                         iconSpacing: 12.0
                     )),
                     environment: {},
-                    containerSize: CGSize(width: availableSize.width - sideInset * 2.0, height: availableSize.height)
+                    containerSize: CGSize(width: toastBand.width, height: availableSize.height)
                 )
                 if let customToastView = customToast.view {
                     if customToastView.superview == nil, let sheetView = self.sheet.view as? ResizableSheetComponent<ViewControllerComponentContainer.Environment>.View {
@@ -2125,7 +2154,7 @@ private final class TextProcessingSheetComponent: Component {
                         }
                         playOnce.invoke(())
                     }
-                    customToastTransition.setFrame(view: customToastView, frame: CGRect(origin: CGPoint(x: sideInset, y: availableSize.height - 94.0 - customToastSize.height), size: customToastSize))
+                    customToastTransition.setFrame(view: customToastView, frame: CGRect(origin: CGPoint(x: toastBand.minX, y: availableSize.height - 94.0 - customToastSize.height), size: customToastSize))
                 }
             } else {
                 if let customToast = self.customToast {
@@ -2288,6 +2317,7 @@ public class TextProcessingScreen: ViewControllerComponentContainer {
         theme: PresentationTheme? = nil,
         mode: Mode,
         inputText: ComposedRichMessage,
+        messageId: EngineMessage.Id? = nil, // MARK: NAGRAM — chat context for manual translation.
         copyResult: ((ComposedRichMessage) -> Void)?,
         translateChat: ((String) -> Void)?
     ) async {
@@ -2369,6 +2399,7 @@ public class TextProcessingScreen: ViewControllerComponentContainer {
                 ignoredTranslationLanguages: translationSettings.ignoredLanguages ?? [],
                 initialStyles: styles,
                 inputText: inputText,
+                messageId: messageId,
                 initialEditState: initialEditState,
                 shouldDisplayStyleNotice: shouldDisplayStyleNotice,
                 previewIconFile: previewIconFile,

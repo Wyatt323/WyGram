@@ -13,8 +13,7 @@ struct ChatRowView: View {
             AvatarView(
                 avatar: row.avatar,
                 onRequestDownload: onRequestDownload,
-                onCancelDownload: onCancelDownload,
-                size: 28 // MARK: Swiftgram
+                onCancelDownload: onCancelDownload
             )
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {

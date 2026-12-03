@@ -37,7 +37,6 @@ typedef NS_ENUM(NSUInteger, TGMediaLivePhotoMode)
 @property (nonatomic, readonly) CGFloat cropLockedAspectRatio;
 @property (nonatomic, readonly) bool cropMirrored;
 @property (nonatomic, readonly) bool sendAsGif;
-@property (nonatomic, readonly) bool sendAsTelescope;
 @property (nonatomic, readonly) TGPaintingData *paintingData;
 @property (nonatomic, readonly) NSDictionary *toolValues;
 
@@ -132,6 +131,11 @@ typedef NS_ENUM(NSUInteger, TGMediaLivePhotoMode)
 - (bool)isHighQualityPhoto;
 - (SSignal *)highQualityPhoto;
 - (void)setHighQualityPhoto:(bool)highQualityPhoto;
+
+// MARK: NAGRAM
++ (NSUserDefaults *)highQualityPhotoDefaults;
++ (bool)savedHighQualityPhoto;
++ (void)setSavedHighQualityPhoto:(bool)highQualityPhoto;
 
 - (bool)isForceLivePhotoEnabled;
 - (SSignal *)forceLivePhotoEnabled;

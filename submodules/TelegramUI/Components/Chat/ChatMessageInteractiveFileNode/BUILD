@@ -1,10 +1,5 @@
 load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library")
 
-sgdeps = [
-    "//Swiftgram/SGSimpleSettings:SGSimpleSettings" 
-]
-
-
 swift_library(
     name = "ChatMessageInteractiveFileNode",
     module_name = "ChatMessageInteractiveFileNode",
@@ -14,9 +9,9 @@ swift_library(
     copts = [
         "-warnings-as-errors",
     ],
-    deps = sgdeps + [
+    deps = [
+        "//Nagram/SensitiveMedia:NagramSensitiveMedia", # MARK: NAGRAM
         "//submodules/AsyncDisplayKit",
-        "//submodules/Postbox",
         "//submodules/SSignalKit/SwiftSignalKit",
         "//submodules/Display",
         "//submodules/TelegramCore",
@@ -29,6 +24,7 @@ swift_library(
         "//submodules/FileMediaResourceStatus",
         "//submodules/CheckNode",
         "//submodules/MusicAlbumArtResources",
+        "//Nagram/Transcription:NagramTranscription",  # MARK: NAGRAM
         "//submodules/AudioBlob",
         "//submodules/ContextUI",
         "//submodules/ChatPresentationInterfaceState",
@@ -50,6 +46,7 @@ swift_library(
         "//submodules/AnimatedCountLabelNode",
         "//submodules/AudioWaveform",
         "//submodules/DeviceProximity",
+        "//submodules/TelegramUI/Components/StaticGlassBackground",
     ],
     visibility = [
         "//visibility:public",

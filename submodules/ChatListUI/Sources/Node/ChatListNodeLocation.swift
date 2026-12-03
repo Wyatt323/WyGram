@@ -5,6 +5,8 @@ import SwiftSignalKit
 import Display
 import TelegramUIPreferences
 import AccountContext
+import NagramSettings // MARK: NAGRAM
+import NagramSettingsSignal // MARK: NAGRAM
 
 public enum ChatListNodeLocation: Equatable {
     case initial(count: Int, filter: ChatListFilter?)
@@ -49,7 +51,7 @@ private func communityPeerId(item: EngineChatList.Item) -> EnginePeer.Id? {
 private func filteredCommunityChatListItems(_ items: [EngineChatList.Item]) -> [EngineChatList.Item] {
     return items.filter { item in
         if let peer = item.renderedPeer.peer, case let .community(community) = peer {
-            return community.collapsedInDialogs == true
+            return community.collapsedInDialogs == true && !NagramSettings.shared.disableCommunityChatGrouping // MARK: NAGRAM — 本地强制拆分 Community 会话
         } else {
             return true
         }
@@ -109,9 +111,107 @@ private func chatListNodeViewUpdateWithCommunitySummaries(account: Account, upda
     }
 }
 
-public func chatListFilterPredicate(filter: ChatListFilterData, accountPeerId: EnginePeer.Id) -> ChatListFilterPredicate {
+// MARK: NAGRAM — 最新一组消息全部命中 hide 时，使用本地历史中最近的未隐藏消息作为列表预览。
+func nagramChatListNodeViewUpdateWithPreviousUnhiddenMessages(account: Account, update: ChatListNodeViewUpdate) -> Signal<ChatListNodeViewUpdate, NoError> {
+    struct Target {
+        let itemIndex: Int
+        let peerId: EnginePeer.Id
+        let threadId: Int64?
+        let upperBound: EngineMessage.Index
+    }
+
+    var targets: [Target] = []
+    for (itemIndex, item) in update.list.items.enumerated() {
+        guard item.draft == nil, item.mediaDraftContentType == nil, let firstMessage = item.messages.min(by: { $0.index < $1.index }) else {
+            continue
+        }
+
+        let peerId: EnginePeer.Id
+        if let peer = item.renderedPeer.peer, case .community = peer, let messagePeerId = item.messages.last?.id.peerId {
+            peerId = messagePeerId
+        } else if case let .chatList(index) = item.index {
+            peerId = index.messageIndex.id.peerId
+        } else if let messagePeerId = item.messages.last?.id.peerId {
+            peerId = messagePeerId
+        } else {
+            continue
+        }
+
+        guard item.messages.allSatisfy({ message in
+            return nagramChatListMessageIsHidden(message, peerId: peerId, accountPeerId: account.peerId)
+        }) else {
+            continue
+        }
+
+        let threadId: Int64?
+        if case let .forum(_, _, value, _, _) = item.index {
+            threadId = value
+        } else {
+            threadId = nil
+        }
+        targets.append(Target(itemIndex: itemIndex, peerId: peerId, threadId: threadId, upperBound: firstMessage.index))
+    }
+
+    if targets.isEmpty {
+        return .single(update)
+    }
+
+    return account.postbox.transaction { transaction -> [Int: EngineMessage] in
+        var result: [Int: EngineMessage] = [:]
+        for target in targets {
+            let historyView = transaction.getMessagesHistoryViewState(
+                input: .single(peerId: target.peerId, threadId: target.threadId),
+                ignoreMessagesInTimestampRange: nil,
+                ignoreMessageIds: Set(),
+                count: 100,
+                clipHoles: true,
+                anchor: .index(target.upperBound),
+                namespaces: .not(Namespaces.Message.allNonRegular)
+            )
+            for entry in historyView.entries.reversed() {
+                let message = EngineMessage(entry.message)
+                guard message.index < target.upperBound else {
+                    continue
+                }
+                if !nagramChatListMessageIsHidden(message, peerId: target.peerId, accountPeerId: account.peerId) {
+                    result[target.itemIndex] = message
+                    break
+                }
+            }
+        }
+        return result
+    }
+    |> map { messagesByItemIndex -> ChatListNodeViewUpdate in
+        if messagesByItemIndex.isEmpty {
+            return update
+        }
+        let items = update.list.items.enumerated().map { itemIndex, item -> EngineChatList.Item in
+            guard let message = messagesByItemIndex[itemIndex] else {
+                return item
+            }
+            // MARK: NAGRAM — 保留隐藏的最新消息供 ChatListNodeEntries 计算未读角标；
+            // 随后现有过滤逻辑会移除它们，只留下回退消息作为预览。
+            return item.withUpdatedCommunitySummary(messages: item.messages + [message], readCounters: item.readCounters)
+        }
+        return ChatListNodeViewUpdate(
+            list: EngineChatList(
+                items: items,
+                groupItems: update.list.groupItems,
+                additionalItems: update.list.additionalItems,
+                hasEarlier: update.list.hasEarlier,
+                hasLater: update.list.hasLater,
+                isLoading: update.list.isLoading
+            ),
+            type: update.type,
+            scrollPosition: update.scrollPosition
+        )
+    }
+}
+
+public func chatListFilterPredicate(filter: ChatListFilterData, accountPeerId: EnginePeer.Id, includeRecentPeerIds: Set<EnginePeer.Id> = Set()) -> ChatListFilterPredicate {
     var includePeers = Set(filter.includePeers.peers)
     var excludePeers = Set(filter.excludePeers)
+    includePeers.formUnion(includeRecentPeerIds) // MARK: NAGRAM
     
     if !filter.includePeers.pinnedPeers.isEmpty {
         includePeers.subtract(filter.includePeers.pinnedPeers)
@@ -143,6 +243,15 @@ public func chatListFilterPredicate(filter: ChatListFilterData, accountPeerId: E
                 } else {
                     return false
                 }
+            }
+        }
+        if !includeRecentPeerIds.isEmpty {
+            var effectivePeerId = peer.id
+            if let associatedPeerId = peer.associatedPeerId, peer.associatedPeerOverridesIdentity {
+                effectivePeerId = associatedPeerId
+            }
+            if includeRecentPeerIds.contains(peer.id) || includeRecentPeerIds.contains(effectivePeerId) {
+                return true
             }
         }
         if !filter.categories.contains(.contacts) && isContact {
@@ -195,25 +304,134 @@ public func chatListFilterPredicate(filter: ChatListFilterData, accountPeerId: E
     })
 }
 
+// MARK: NAGRAM — 最近会话文件夹同时匹配已折叠的聚合容器。
+public func nagramChatListFilterRecentPeerIds(accountPeerId: EnginePeer.Id, filterId: Int32) -> Set<EnginePeer.Id> {
+    let accountPeerIdValue = accountPeerId.toInt64()
+    guard NagramSettings.shared.isRecentChatFolderEnabled(accountPeerId: accountPeerIdValue, filterId: filterId)
+    else {
+        return Set()
+    }
+    return Set(NagramSettings.shared.recentChatFilterPeerIds(accountPeerId: accountPeerIdValue).map(EnginePeer.Id.init))
+}
+
+private func nagramResolveRecentChatContainerPeerIds(account: Account, filterId: Int32) -> Signal<Set<EnginePeer.Id>, NoError> {
+    let accountPeerId = account.peerId.toInt64()
+    guard NagramSettings.shared.isRecentChatFolderEnabled(accountPeerId: accountPeerId, filterId: filterId) else {
+        return .single(Set())
+    }
+    let recentChatIds = NagramSettings.shared.recentChatIds(accountPeerId: accountPeerId)
+    return account.postbox.transaction { transaction -> ([Int64: Int64], Set<Int64>) in
+        var containerPeerIds: [Int64: Int64] = [:]
+        var resolvedPeerIds = Set<Int64>()
+        for recentChatId in recentChatIds {
+            let peerId = EnginePeer.Id(recentChatId)
+            guard let peer = transaction.getPeer(peerId) else {
+                continue
+            }
+            guard let containerPeerId = peer.containerPeerId else {
+                resolvedPeerIds.insert(recentChatId)
+                continue
+            }
+            guard let community = transaction.getPeer(containerPeerId) as? TelegramCommunity else {
+                continue
+            }
+            resolvedPeerIds.insert(recentChatId)
+            if community.collapsedInDialogs == true {
+                containerPeerIds[recentChatId] = containerPeerId.toInt64()
+            }
+        }
+        return (containerPeerIds, resolvedPeerIds)
+    }
+    |> deliverOnMainQueue
+    |> map { containerPeerIds, resolvedPeerIds -> Set<EnginePeer.Id> in
+        NagramSettings.shared.updateRecentChatContainerPeerIds(containerPeerIds, resolvedPeerIds: resolvedPeerIds, accountPeerId: accountPeerId)
+        return nagramChatListFilterRecentPeerIds(accountPeerId: account.peerId, filterId: filterId)
+    }
+}
+
+private func nagramRecentChatsFilterUpdates(accountPeerId: Int64, filterId: Int32) -> Signal<Void, NoError> {
+    let initial = Signal<Void, NoError>.single(Void())
+    let changes = Signal<Void, NoError> { subscriber in
+        let recentChatsObserver = NotificationCenter.default.addObserver(forName: .nagramRecentChatsDidChange, object: nil, queue: .main) { notification in
+            if let updatedAccountPeerId = notification.userInfo?["accountPeerId"] as? Int64, updatedAccountPeerId == accountPeerId {
+                subscriber.putNext(Void())
+            }
+        }
+        let folderSettingsObserver = NotificationCenter.default.addObserver(forName: .nagramRecentChatFolderSettingsDidChange, object: nil, queue: .main) { notification in
+            if let updatedAccountPeerId = notification.userInfo?["accountPeerId"] as? Int64, updatedAccountPeerId == accountPeerId,
+               let updatedFilterId = notification.userInfo?["filterId"] as? Int32,
+               updatedFilterId == filterId {
+                subscriber.putNext(Void())
+            }
+        }
+        return ActionDisposable {
+            NotificationCenter.default.removeObserver(recentChatsObserver)
+            NotificationCenter.default.removeObserver(folderSettingsObserver)
+        }
+    }
+    return initial |> then(changes)
+}
+
+// MARK: NAGRAM — 「全部聊天」的本地置顶会话；设置关闭时为空。
+private func nagramLocalPinnedPeerIds(accountPeerId: EnginePeer.Id) -> Signal<[EnginePeer.Id], NoError> {
+    let accountPeerIdValue = accountPeerId.toInt64()
+    let changes = Signal<Void, NoError> { subscriber in
+        subscriber.putNext(Void())
+        let observer = NotificationCenter.default.addObserver(forName: .nagramLocalPinnedChatsDidChange, object: nil, queue: .main) { notification in
+            if let updatedAccountPeerId = notification.userInfo?["accountPeerId"] as? Int64, updatedAccountPeerId == accountPeerIdValue {
+                subscriber.putNext(Void())
+            }
+        }
+        return ActionDisposable {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+    return combineLatest(changes, nagramBoolSignal("nagram.localPinnedChatsEnabled", defaultValue: false))
+    |> map { _, enabled -> [EnginePeer.Id] in
+        guard enabled else {
+            return []
+        }
+        return NagramSettings.shared.localPinnedChatIds(accountPeerId: accountPeerIdValue).map { EnginePeer.Id($0) }
+    }
+    |> distinctUntilChanged
+}
+
 public func chatListViewForLocation(chatListLocation: ChatListControllerLocation, location: ChatListNodeLocation, account: Account, shouldLoadCanMessagePeer: Bool) -> Signal<ChatListNodeViewUpdate, NoError> {
     let accountPeerId = account.peerId
     
     switch chatListLocation {
     case let .chatList(groupId):
-        let filterPredicate: ChatListFilterPredicate?
-        if let filter = location.filter, case let .filter(_, _, _, data) = filter {
-            filterPredicate = chatListFilterPredicate(filter: data, accountPeerId: account.peerId)
+        let filterPredicate: Signal<ChatListFilterPredicate?, NoError>
+        if let filter = location.filter, case let .filter(id, _, _, data) = filter {
+            let nagramAccountPeerId = account.peerId.toInt64()
+            filterPredicate = nagramRecentChatsFilterUpdates(accountPeerId: nagramAccountPeerId, filterId: id)
+            |> mapToSignal { _ -> Signal<ChatListFilterPredicate?, NoError> in
+                return nagramResolveRecentChatContainerPeerIds(account: account, filterId: id)
+                |> map { includeRecentPeerIds -> ChatListFilterPredicate? in
+                    return chatListFilterPredicate(filter: data, accountPeerId: account.peerId, includeRecentPeerIds: includeRecentPeerIds)
+                }
+            }
         } else {
-            filterPredicate = nil
+            filterPredicate = .single(nil)
+        }
+        // MARK: NAGRAM — 本地置顶只用于「全部聊天」（文件夹的置顶本身没有数量上限）。
+        let localPinnedPeerIds: Signal<[EnginePeer.Id], NoError>
+        if location.filter == nil, case .root = groupId {
+            localPinnedPeerIds = nagramLocalPinnedPeerIds(accountPeerId: accountPeerId)
+        } else {
+            localPinnedPeerIds = .single([])
         }
         
         switch location {
         case let .initial(count, _):
-            let signal: Signal<(ChatListView, ViewUpdateType), NoError>
-            signal = account.viewTracker.tailChatListView(groupId: groupId._asGroup(), filterPredicate: filterPredicate, count: count, shouldLoadCanMessagePeer: shouldLoadCanMessagePeer)
-            return signal
-            |> map { view, updateType -> ChatListNodeViewUpdate in
-                return ChatListNodeViewUpdate(list: EngineChatList(view, accountPeerId: accountPeerId), type: updateType, scrollPosition: nil)
+            return combineLatest(filterPredicate, localPinnedPeerIds)
+            |> mapToSignal { filterPredicate, localPinnedPeerIds -> Signal<ChatListNodeViewUpdate, NoError> in
+                let signal: Signal<(ChatListView, ViewUpdateType), NoError>
+                signal = account.viewTracker.tailChatListView(groupId: groupId._asGroup(), filterPredicate: filterPredicate, count: count, shouldLoadCanMessagePeer: shouldLoadCanMessagePeer, nagramLocalPinnedPeerIds: localPinnedPeerIds) // MARK: NAGRAM
+                return signal
+                |> map { view, updateType -> ChatListNodeViewUpdate in
+                    return ChatListNodeViewUpdate(list: EngineChatList(view, accountPeerId: accountPeerId), type: updateType, scrollPosition: nil)
+                }
             }
             |> mapToSignal { update -> Signal<ChatListNodeViewUpdate, NoError> in
                 return chatListNodeViewUpdateWithCommunitySummaries(account: account, update: update)
@@ -222,17 +440,20 @@ public func chatListViewForLocation(chatListLocation: ChatListControllerLocation
             guard case let .chatList(index) = index else {
                 return .never()
             }
-            var first = true
-            return account.viewTracker.aroundChatListView(groupId: groupId._asGroup(), filterPredicate: filterPredicate, index: index, count: 80, shouldLoadCanMessagePeer: shouldLoadCanMessagePeer)
-            |> map { view, updateType -> ChatListNodeViewUpdate in
-                let genericType: ViewUpdateType
-                if first {
-                    first = false
-                    genericType = ViewUpdateType.UpdateVisible
-                } else {
-                    genericType = updateType
+            return combineLatest(filterPredicate, localPinnedPeerIds)
+            |> mapToSignal { filterPredicate, localPinnedPeerIds -> Signal<ChatListNodeViewUpdate, NoError> in
+                var first = true
+                return account.viewTracker.aroundChatListView(groupId: groupId._asGroup(), filterPredicate: filterPredicate, index: index, count: 80, shouldLoadCanMessagePeer: shouldLoadCanMessagePeer, nagramLocalPinnedPeerIds: localPinnedPeerIds) // MARK: NAGRAM
+                |> map { view, updateType -> ChatListNodeViewUpdate in
+                    let genericType: ViewUpdateType
+                    if first {
+                        first = false
+                        genericType = ViewUpdateType.UpdateVisible
+                    } else {
+                        genericType = updateType
+                    }
+                    return ChatListNodeViewUpdate(list: EngineChatList(view, accountPeerId: accountPeerId), type: genericType, scrollPosition: nil)
                 }
-                return ChatListNodeViewUpdate(list: EngineChatList(view, accountPeerId: accountPeerId), type: genericType, scrollPosition: nil)
             }
             |> mapToSignal { update -> Signal<ChatListNodeViewUpdate, NoError> in
                 return chatListNodeViewUpdateWithCommunitySummaries(account: account, update: update)
@@ -244,18 +465,21 @@ public func chatListViewForLocation(chatListLocation: ChatListControllerLocation
             
             let directionHint: ListViewScrollToItemDirectionHint = sourceIndex > .chatList(index) ? .Down : .Up
             let chatScrollPosition: ChatListNodeViewScrollPosition = .index(index: index, position: scrollPosition, directionHint: directionHint, animated: animated)
-            var first = true
-            return account.viewTracker.aroundChatListView(groupId: groupId._asGroup(), filterPredicate: filterPredicate, index: index, count: 80, shouldLoadCanMessagePeer: shouldLoadCanMessagePeer)
-            |> map { view, updateType -> ChatListNodeViewUpdate in
-                let genericType: ViewUpdateType
-                let scrollPosition: ChatListNodeViewScrollPosition? = first ? chatScrollPosition : nil
-                if first {
-                    first = false
-                    genericType = ViewUpdateType.UpdateVisible
-                } else {
-                    genericType = updateType
+            return combineLatest(filterPredicate, localPinnedPeerIds)
+            |> mapToSignal { filterPredicate, localPinnedPeerIds -> Signal<ChatListNodeViewUpdate, NoError> in
+                var first = true
+                return account.viewTracker.aroundChatListView(groupId: groupId._asGroup(), filterPredicate: filterPredicate, index: index, count: 80, shouldLoadCanMessagePeer: shouldLoadCanMessagePeer, nagramLocalPinnedPeerIds: localPinnedPeerIds) // MARK: NAGRAM
+                |> map { view, updateType -> ChatListNodeViewUpdate in
+                    let genericType: ViewUpdateType
+                    let scrollPosition: ChatListNodeViewScrollPosition? = first ? chatScrollPosition : nil
+                    if first {
+                        first = false
+                        genericType = ViewUpdateType.UpdateVisible
+                    } else {
+                        genericType = updateType
+                    }
+                    return ChatListNodeViewUpdate(list: EngineChatList(view, accountPeerId: accountPeerId), type: genericType, scrollPosition: scrollPosition)
                 }
-                return ChatListNodeViewUpdate(list: EngineChatList(view, accountPeerId: accountPeerId), type: genericType, scrollPosition: scrollPosition)
             }
             |> mapToSignal { update -> Signal<ChatListNodeViewUpdate, NoError> in
                 return chatListNodeViewUpdateWithCommunitySummaries(account: account, update: update)

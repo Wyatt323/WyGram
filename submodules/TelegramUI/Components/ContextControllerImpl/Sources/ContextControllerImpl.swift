@@ -79,6 +79,8 @@ final class ContextControllerNode: ViewControllerTracingNode, ASScrollViewDelega
     
     private var animatedIn = false
     private var isAnimatingOut = false
+    // MARK: NAGRAM
+    private var nagramPendingDismissResult: ContextMenuActionResult?
     
     private let itemsDisposable = MetaDisposable()
     
@@ -343,7 +345,15 @@ final class ContextControllerNode: ViewControllerTracingNode, ASScrollViewDelega
         self.initializeContent()
         
         self.dismissAccessibilityArea.activate = { [weak self] in
-            self?.dimNodeTapped()
+            guard let self else {
+                return true
+            }
+            // MARK: NAGRAM
+            if self.nagramDeferDismissIfAnimatingIn(result: .default) {
+                return true
+            }
+            self.dismissedForCancel?()
+            self.beginDismiss(.default)
             return true
         }
         
@@ -366,19 +376,39 @@ final class ContextControllerNode: ViewControllerTracingNode, ASScrollViewDelega
     override func didLoad() {
         super.didLoad()
         
-        self.dismissNode.view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(self.dimNodeTapped)))
+        self.dismissNode.view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(self.dimNodeTapped(_:))))
         
         if #available(iOS 13.0, *) {
             self.view.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(self.hoverGesture(_:))))
         }
     }
     
-    @objc private func dimNodeTapped() {
-        guard self.animatedIn else {
+    @objc private func dimNodeTapped(_ recognizer: UITapGestureRecognizer) {
+        // MARK: NAGRAM
+        if self.nagramDeferDismissIfAnimatingIn(result: .default) {
             return
         }
         self.dismissedForCancel?()
         self.beginDismiss(.default)
+    }
+    
+    // MARK: NAGRAM
+    func nagramDeferDismissIfAnimatingIn(result: ContextMenuActionResult) -> Bool {
+        if case .default = result, !self.didCompleteAnimationIn {
+            self.nagramPendingDismissResult = result
+            return true
+        }
+        return false
+    }
+    
+    // MARK: NAGRAM
+    private func nagramPerformPendingDismissIfNeeded() {
+        guard let result = self.nagramPendingDismissResult else {
+            return
+        }
+        self.nagramPendingDismissResult = nil
+        self.dismissedForCancel?()
+        self.beginDismiss(result)
     }
     
     @available(iOS 13.0, *)
@@ -495,8 +525,17 @@ final class ContextControllerNode: ViewControllerTracingNode, ASScrollViewDelega
         self.hapticFeedback.impact()
         
         if let sourceContainer = self.sourceContainer {
-            self.didCompleteAnimationIn = true
             sourceContainer.animateIn()
+            // MARK: NAGRAM
+            Queue.mainQueue().after(0.5 * animationDurationFactor) { [weak self] in
+                guard let self else {
+                    return
+                }
+                self.didCompleteAnimationIn = true
+                self.animatedIn = true
+                self.hapticFeedback.prepareTap()
+                self.nagramPerformPendingDismissIfNeeded()
+            }
             return
         }
         
@@ -625,7 +664,6 @@ final class ContextControllerNode: ViewControllerTracingNode, ASScrollViewDelega
                         self?.clippingNode.view.mask = nil
                         self?.animatedIn = true
                     })
-                    contentParentNode.applyAbsoluteOffsetSpring?(-contentContainerOffset.y, springDuration, springDamping)
                 }
                 
                 extracted.willUpdateIsExtractedToContextPreview?(true, .animated(duration: 0.2, curve: .easeInOut))
@@ -677,6 +715,8 @@ final class ContextControllerNode: ViewControllerTracingNode, ASScrollViewDelega
     
     private var delayLayoutUpdate = false
     func animateOut(result initialResult: ContextMenuActionResult, completion: @escaping () -> Void) {
+        // MARK: NAGRAM
+        self.nagramPendingDismissResult = nil
         self.isUserInteractionEnabled = false
         
         self.beganAnimatingOut()
@@ -944,7 +984,6 @@ final class ContextControllerNode: ViewControllerTracingNode, ASScrollViewDelega
                     intermediateCompletion()
                 })
                 contentParentNode.updateAbsoluteRect?(self.contentContainerNode.frame.offsetBy(dx: 0.0, dy: -self.scrollNode.view.contentOffset.y + contentContainerOffset.y), self.bounds.size)
-                contentParentNode.applyAbsoluteOffset?(CGPoint(x: 0.0, y: -contentContainerOffset.y), transitionCurve, transitionDuration)
                 
                 contentParentNode.willUpdateIsExtractedToContextPreview?(false, .animated(duration: 0.2, curve: .easeInOut))
             } else {
@@ -1582,7 +1621,7 @@ final class ContextControllerNode: ViewControllerTracingNode, ASScrollViewDelega
                         }
                         contentUnscaledSize = CGSize(width: constrainedWidth, height: max(100.0, proposedContentHeight))
                         
-                        if let preferredSize = contentParentNode.controller.preferredContentSizeForLayout(ContainerViewLayout(size: contentUnscaledSize, metrics: LayoutMetrics(widthClass: .compact, heightClass: .compact, orientation: nil), deviceMetrics: layout.deviceMetrics, intrinsicInsets: UIEdgeInsets(), safeInsets: UIEdgeInsets(), additionalInsets: UIEdgeInsets(), statusBarHeight: nil, inputHeight: nil, inputHeightIsInteractivellyChanging: false, inVoiceOver: false)) {
+                        if let preferredSize = contentParentNode.controller.preferredContentSizeForLayout(ContainerViewLayout(size: contentUnscaledSize, metrics: LayoutMetrics(widthClass: .compact, heightClass: .compact, orientation: nil), deviceMetrics: layout.deviceMetrics, intrinsicInsets: UIEdgeInsets(), safeInsets: UIEdgeInsets(), reservedCorners: .none, division: nil, additionalInsets: UIEdgeInsets(), statusBarHeight: nil, inputHeight: nil, inputHeightIsInteractivellyChanging: false, inVoiceOver: false, presentedInFormSheet: false)) {
                             contentUnscaledSize = preferredSize
                         }
                     } else {
@@ -1592,7 +1631,7 @@ final class ContextControllerNode: ViewControllerTracingNode, ASScrollViewDelega
                         let proposedContentHeight = layout.size.height - topEdge - contentActionsSpacing - actionsSize.height - layout.intrinsicInsets.bottom - actionsBottomInset
                         contentUnscaledSize = CGSize(width: min(layout.size.width, 340.0), height: min(568.0, proposedContentHeight))
                         
-                        if let preferredSize = contentParentNode.controller.preferredContentSizeForLayout(ContainerViewLayout(size: contentUnscaledSize, metrics: LayoutMetrics(widthClass: .compact, heightClass: .compact, orientation: nil), deviceMetrics: layout.deviceMetrics, intrinsicInsets: UIEdgeInsets(), safeInsets: UIEdgeInsets(), additionalInsets: UIEdgeInsets(), statusBarHeight: nil, inputHeight: nil, inputHeightIsInteractivellyChanging: false, inVoiceOver: false)) {
+                        if let preferredSize = contentParentNode.controller.preferredContentSizeForLayout(ContainerViewLayout(size: contentUnscaledSize, metrics: LayoutMetrics(widthClass: .compact, heightClass: .compact, orientation: nil), deviceMetrics: layout.deviceMetrics, intrinsicInsets: UIEdgeInsets(), safeInsets: UIEdgeInsets(), reservedCorners: .none, division: nil, additionalInsets: UIEdgeInsets(), statusBarHeight: nil, inputHeight: nil, inputHeightIsInteractivellyChanging: false, inVoiceOver: false, presentedInFormSheet: false)) {
                             contentUnscaledSize = preferredSize
                         }
                     }
@@ -1755,6 +1794,10 @@ final class ContextControllerNode: ViewControllerTracingNode, ASScrollViewDelega
             return nil
         }
         
+        if let controller = self.getController() as? ContextControllerImpl, let passthroughHitTest = controller.passthroughHitTest, let result = passthroughHitTest(self.view.convert(point, to: nil)) {
+            return result
+        }
+        
         if let controller = self.getController() as? ContextController {
             var innerResult: UIView?
             controller.forEachController { c in
@@ -1898,6 +1941,7 @@ public final class ContextControllerImpl: ViewController, ContextController, Sta
     let hideReactionPanelTail: Bool
 
     public var passthroughTouchEvent: ((UIView, CGPoint) -> HandledTouchEvent)?
+    public var passthroughHitTest: ((CGPoint) -> UIView?)?
     
     private var shouldBeDismissedDisposable: Disposable?
     

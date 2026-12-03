@@ -117,6 +117,7 @@ private final class WindowRootViewController: UIViewController {
     
     var presentController: ((UIViewController, PresentationSurfaceLevel, Bool, (() -> Void)?) -> Void)?
     var transitionToSize: ((CGSize, Double, UIInterfaceOrientation) -> Void)?
+    var safeAreaInsetsChanged: (() -> Void)?
     var keyboardHeightUpdated: ((CGFloat) -> Void)?
     
     private var _systemUserInterfaceStyle = ValuePromise<WindowUserInterfaceStyle>(ignoreRepeated: true)
@@ -129,7 +130,8 @@ private final class WindowRootViewController: UIViewController {
             if oldValue != self.orientations {
                 if self.orientations == .portrait {
                     if #available(iOSApplicationExtension 16.0, iOS 16.0, *) {
-                        let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene
+                        // MARK: NAGRAM — use the scene that actually owns this controller.
+                        let windowScene = self.view.window?.windowScene
                         windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait))
                         self.setNeedsUpdateOfSupportedInterfaceOrientations()
                     } else if UIDevice.current.orientation != .portrait {
@@ -219,7 +221,6 @@ private final class WindowRootViewController: UIViewController {
         } else {
             self._systemUserInterfaceStyle.set(.light)
         }
-        
     }
     
     required init?(coder aDecoder: NSCoder) {
@@ -240,6 +241,12 @@ private final class WindowRootViewController: UIViewController {
         return self.prefersOnScreenNavigationHidden
     }
     
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        
+        self.safeAreaInsetsChanged?()
+    }
+    
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
         
@@ -250,7 +257,8 @@ private final class WindowRootViewController: UIViewController {
     }
     
     override func loadView() {
-        self.view = WindowRootViewControllerView()
+        // MARK: NAGRAM — keep the presentation host alive during headless background launches.
+        self.view = NativeWindowEventView(frame: UIScreen.main.bounds)
         self.view.isOpaque = false
         self.view.backgroundColor = nil
         if #available(iOS 15.0, *) {
@@ -273,20 +281,23 @@ private final class WindowRootViewController: UIViewController {
     }
 }
 
-private final class NativeWindow: UIWindow, WindowHost {
+// MARK: NAGRAM — scene-independent event host; UIWindow is created only on scene connection.
+private final class NativeWindowEventView: UIView, WindowHost {
+    private var lastInterfaceOrientation: UIInterfaceOrientation?
     var updateSize: ((CGSize) -> Void)?
     var layoutSubviewsEvent: (() -> Void)?
-    var updateIsUpdatingOrientationLayout: ((Bool) -> Void)?
     var updateToInterfaceOrientation: ((UIInterfaceOrientation) -> Void)?
     var presentController: ((ContainableController, PresentationSurfaceLevel, Bool, @escaping () -> Void) -> Void)?
     var presentControllerInGlobalOverlay: ((_ controller: ContainableController) -> Void)?
     var addGlobalPortalHostViewImpl: ((PortalSourceView) -> Void)?
     var hitTestImpl: ((CGPoint, UIEvent?) -> UIView?)?
     var presentNativeImpl: ((UIViewController) -> Void)?
+    var motionShakeImpl: (() -> Void)?
     var invalidateDeferScreenEdgeGestureImpl: (() -> Void)?
     var invalidatePrefersOnScreenNavigationHiddenImpl: (() -> Void)?
     var invalidateSupportedOrientationsImpl: (() -> Void)?
     var cancelInteractiveKeyboardGesturesImpl: (() -> Void)?
+    var dismissedKeyboardByCurrentGestureImpl: (() -> Bool)?
     var forEachControllerImpl: (((ContainableController) -> Void) -> Void)?
     var getAccessibilityElementsImpl: (() -> [Any]?)?
     
@@ -347,19 +358,15 @@ private final class NativeWindow: UIWindow, WindowHost {
     
     override func layoutSubviews() {
         super.layoutSubviews()
-        
+        // MARK: NAGRAM — scene geometry replaces UIWindow's private orientation callback.
+        let orientation = getCurrentViewInterfaceOrientation(view: self)
+        if self.lastInterfaceOrientation != orientation {
+            self.lastInterfaceOrientation = orientation
+            self.updateToInterfaceOrientation?(orientation)
+        }
         self.layoutSubviewsEvent?()
     }
-    
-    override func _update(toInterfaceOrientation arg1: Int32, duration arg2: Double, force arg3: Bool) {
-        self.updateIsUpdatingOrientationLayout?(true)
-        super._update(toInterfaceOrientation: arg1, duration: arg2, force: arg3)
-        self.updateIsUpdatingOrientationLayout?(false)
-        
-        let orientation = UIInterfaceOrientation(rawValue: Int(arg1)) ?? .unknown
-        self.updateToInterfaceOrientation?(orientation)
-    }
-    
+
     func present(_ controller: ContainableController, on level: PresentationSurfaceLevel, blockInteraction: Bool, completion: @escaping () -> Void) {
         self.presentController?(controller, level, blockInteraction, completion)
     }
@@ -395,26 +402,29 @@ private final class NativeWindow: UIWindow, WindowHost {
     func cancelInteractiveKeyboardGestures() {
         self.cancelInteractiveKeyboardGesturesImpl?()
     }
+
+    var dismissedKeyboardByCurrentGesture: Bool {
+        return self.dismissedKeyboardByCurrentGestureImpl?() ?? false
+    }
     
     func forEachController(_ f: (ContainableController) -> Void) {
         self.forEachControllerImpl?(f)
     }
 }
 
-public func nativeWindowHostView() -> (UIWindow & WindowHost, WindowHostView) {
-    let window = NativeWindow(frame: UIScreen.main.bounds)
-    
+// MARK: NAGRAM — prepare account/UI context without requiring a connected scene.
+public func nativeWindowHostController() -> (UIViewController, WindowHostView) {
     let rootViewController = WindowRootViewController()
-    window.rootViewController = rootViewController
-    rootViewController.viewWillAppear(false)
-    rootViewController.view.frame = CGRect(origin: CGPoint(), size: window.bounds.size)
-    rootViewController.viewDidAppear(false)
+    let window = rootViewController.view as! NativeWindowEventView
+    let containerView = WindowRootViewControllerView(frame: window.bounds)
+    containerView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    window.addSubview(containerView)
     
     let hostView = WindowHostView(
-        containerView: rootViewController.view,
+        containerView: containerView,
         eventView: window,
         isRotating: {
-            return window.isRotating()
+            return rootViewController.transitionCoordinator != nil
         },
         systemUserInterfaceStyle: rootViewController.systemUserInterfaceStyle,
         currentInterfaceOrientation: {
@@ -435,22 +445,28 @@ public func nativeWindowHostView() -> (UIWindow & WindowHost, WindowHostView) {
     )
     
     rootViewController.transitionToSize = { [weak hostView] size, duration, orientation in
+        hostView?.isUpdatingOrientationLayout = true
         hostView?.updateSize?(size, duration, orientation)
+        hostView?.isUpdatingOrientationLayout = false
     }
     
-    window.updateSize = { _ in
+    rootViewController.safeAreaInsetsChanged = { [weak hostView] in
+        hostView?.updateSystemInsets?()
     }
     
-    window.layoutSubviewsEvent = { [weak hostView] in
-        hostView?.layoutSubviews?()
+    window.updateSize = { [weak hostView, weak window] size in
+        guard let window = window else {
+            return
+        }
+        hostView?.updateSize?(size, 0.0, getCurrentViewInterfaceOrientation(view: window))
     }
 
     rootViewController.keyboardHeightUpdated = { [weak hostView] height in
         hostView?.keyboardHeightUpdated?(height)
     }
     
-    window.updateIsUpdatingOrientationLayout = { [weak hostView] value in
-        hostView?.isUpdatingOrientationLayout = value
+    window.layoutSubviewsEvent = { [weak hostView] in
+        hostView?.layoutSubviews?()
     }
     
     window.updateToInterfaceOrientation = { [weak hostView] orientation in
@@ -472,7 +488,11 @@ public func nativeWindowHostView() -> (UIWindow & WindowHost, WindowHostView) {
     window.presentNativeImpl = { [weak hostView] controller in
         hostView?.presentNative?(controller)
     }
-    
+
+    window.motionShakeImpl = { [weak hostView] in
+        hostView?.motionShake?()
+    }
+
     hostView.nativeController = { [weak rootViewController] in
         return rootViewController
     }
@@ -496,6 +516,10 @@ public func nativeWindowHostView() -> (UIWindow & WindowHost, WindowHostView) {
     window.cancelInteractiveKeyboardGesturesImpl = { [weak hostView] in
         hostView?.cancelInteractiveKeyboardGestures?()
     }
+
+    window.dismissedKeyboardByCurrentGestureImpl = { [weak hostView] in
+        return hostView?.dismissedKeyboardByCurrentGesture?() ?? false
+    }
     
     window.forEachControllerImpl = { [weak hostView] f in
         hostView?.forEachController?(f)
@@ -512,5 +536,86 @@ public func nativeWindowHostView() -> (UIWindow & WindowHost, WindowHostView) {
         }
     }
     
-    return (window, hostView)
+    return (rootViewController, hostView)
+}
+
+// MARK: NAGRAM — preserve WindowHost lookup for controllers hosted by a real scene window.
+private final class NativeSceneWindow: UIWindow, WindowHost {
+    private var host: WindowHost {
+        return self.rootViewController!.view as! WindowHost
+    }
+
+    func forEachController(_ f: (ContainableController) -> Void) { self.host.forEachController(f) }
+    func present(_ controller: ContainableController, on level: PresentationSurfaceLevel, blockInteraction: Bool, completion: @escaping () -> Void) {
+        self.host.present(controller, on: level, blockInteraction: blockInteraction, completion: completion)
+    }
+    func presentInGlobalOverlay(_ controller: ContainableController) { self.host.presentInGlobalOverlay(controller) }
+    func addGlobalPortalHostView(sourceView: PortalSourceView) { self.host.addGlobalPortalHostView(sourceView: sourceView) }
+    func invalidateDeferScreenEdgeGestures() { self.host.invalidateDeferScreenEdgeGestures() }
+    func invalidatePrefersOnScreenNavigationHidden() { self.host.invalidatePrefersOnScreenNavigationHidden() }
+    func invalidateSupportedOrientations() { self.host.invalidateSupportedOrientations() }
+    func cancelInteractiveKeyboardGestures() { self.host.cancelInteractiveKeyboardGestures() }
+    var dismissedKeyboardByCurrentGesture: Bool { return self.host.dismissedKeyboardByCurrentGesture }
+
+    // MARK: NAGRAM — the touches this window's recognizers hold, let go of as its scene deactivates (#127). Upstream
+    // does this on its event window; here the scene window is the UIWindow that receives events.
+    private lazy var touchRelease = WindowTouchRelease(holders: { [weak self] in
+        guard let self else {
+            return []
+        }
+        return WindowTouchRelease.holders(in: self)
+    })
+
+    override init(windowScene: UIWindowScene) {
+        super.init(windowScene: windowScene)
+
+        NotificationCenter.default.addObserver(self, selector: #selector(self.sceneActivationChanged(_:)), name: UIScene.willDeactivateNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(self.sceneActivationChanged(_:)), name: UIScene.didActivateNotification, object: nil)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    @objc private func sceneActivationChanged(_ notification: Notification) {
+        guard let scene = notification.object as? UIScene, scene === self.windowScene else {
+            return
+        }
+        let deactivates = notification.name == UIScene.willDeactivateNotification
+        // After every other observer of this change, whatever their order: an owner that lets go of its own
+        // recognizer's touch then (the chat list's pan, released at rest so that it does not fling as the app leaves)
+        // does so first, and the window lets go of what is still held.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else {
+                return
+            }
+            if deactivates {
+                self.touchRelease.sceneWillDeactivate()
+            } else {
+                self.touchRelease.sceneDidActivate()
+            }
+        }
+    }
+
+    override func sendEvent(_ event: UIEvent) {
+        self.touchRelease.update(with: event)
+        super.sendEvent(event)
+    }
+
+    // MARK: NAGRAM — the scene window is the UIWindow responder; forward shakes to the event host.
+    override func motionEnded(_ motion: UIEvent.EventSubtype, with event: UIEvent?) {
+        super.motionEnded(motion, with: event)
+
+        if motion == .motionShake {
+            (self.rootViewController?.view as? NativeWindowEventView)?.motionShakeImpl?()
+        }
+    }
+}
+
+public func nativeWindow(scene: UIWindowScene, rootController: UIViewController) -> UIWindow & WindowHost {
+    let window = NativeSceneWindow(windowScene: scene)
+    // MARK: NAGRAM — the scene window is the main window upstream registers for screen bounds.
+    registerMainWindowForScreenBounds(window)
+    window.rootViewController = rootController
+    return window
 }

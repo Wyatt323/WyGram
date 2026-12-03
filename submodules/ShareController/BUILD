@@ -1,9 +1,5 @@
 load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library")
 
-sgdeps = [
-    "//Swiftgram/SGSimpleSettings:SGSimpleSettings"
-]
-
 swift_library(
     name = "ShareController",
     module_name = "ShareController",
@@ -13,7 +9,9 @@ swift_library(
     copts = [
         "-warnings-as-errors",
     ],
-    deps = sgdeps + [
+    deps = [
+        # MARK: NAGRAM — Share failure guidance.
+        "//Nagram/Strings:NagramStrings",
         "//submodules/SSignalKit/SwiftSignalKit:SwiftSignalKit",
         "//submodules/AsyncDisplayKit:AsyncDisplayKit",
         "//submodules/Postbox:Postbox",
@@ -51,8 +49,12 @@ swift_library(
         "//submodules/TelegramUI/Components/MessageInputPanelComponent",
         "//submodules/TelegramUI/Components/ChatEntityKeyboardInputNode",
         "//submodules/TelegramUI/Components/Chat/ChatMessagePaymentAlertController",
+        # MARK: NAGRAM — 分享面板文件夹标签
+        "//submodules/TelegramUI/Components/ChatList/ChatListFilterTabContainerNode",
         "//submodules/ChatPresentationInterfaceState",
         "//submodules/CheckNode",
+        # MARK: NAGRAM — 分享发送时盘古之白
+        "//Nagram/Settings:NagramSettings",
     ],
     visibility = [
         "//visibility:public",

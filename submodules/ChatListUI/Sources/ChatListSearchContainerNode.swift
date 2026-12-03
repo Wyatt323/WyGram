@@ -1,5 +1,4 @@
 import Foundation
-import SGSimpleSettings
 import UIKit
 import AsyncDisplayKit
 import Display
@@ -40,6 +39,8 @@ import SectionTitleContextItem
 import EdgeEffect
 import ComponentFlow
 import ComponentDisplayAdapters
+import NagramSettings // MARK: NAGRAM
+import NagramSettingsSignal // MARK: NAGRAM
 
 private enum ChatListTokenId: Int32 {
     case archive
@@ -100,7 +101,7 @@ private final class ChatListSearchClearRecentReferenceContentSource: ContextRefe
     }
 
     func transitionInfo() -> ContextControllerReferenceViewInfo? {
-        return ContextControllerReferenceViewInfo(referenceView: self.sourceNode.view, contentAreaInScreenSpace: UIScreen.main.bounds, actionsPosition: .bottom)
+        return ContextControllerReferenceViewInfo(referenceView: self.sourceNode.view, contentAreaInScreenSpace: mainWindowScreenBounds, actionsPosition: .bottom)
     }
 }
 
@@ -128,6 +129,15 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
     
     public var dismissSearch: (() -> Void)?
     public var dismissSearchImmediately: (() -> Void)?
+    // MARK: NAGRAM — 搜索栏在底部时由创建者设置，结果页据此（再结合设置开关）从下往上排列。
+    public var nagramBottomUp: Bool {
+        get {
+            return self.paneContainerNode.nagramBottomUp
+        }
+        set {
+            self.paneContainerNode.nagramBottomUp = newValue
+        }
+    }
     var openAdInfo: ((ASDisplayNode, AdPeer) -> Void)?
     
     private let edgeEffectView: EdgeEffectView
@@ -144,6 +154,8 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
     private var searchQueryValue: String?
     private let searchQuery = Promise<String?>(nil)
     private var searchOptionsValue: ChatListSearchOptions?
+    private var peerRemarks: [Int64: String] = [:] // MARK: NAGRAM
+    private var selectedFilterPeer: EnginePeer? // MARK: NAGRAM
     private let searchOptions = Promise<ChatListSearchOptions?>(nil)
     
     private var presentationData: PresentationData
@@ -247,8 +259,27 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
             let _ = context.sharedContext.openUserGeneratedUrl(context: context, peerId: nil, url: url, webpage: nil, concealed: false, forceConcealed: false, skipUrlAuth: false, skipConcealedAlert: false, forceDark: false, present: { c in
                 present(c, nil)
             }, openResolved: { [weak self] resolved in
-                context.sharedContext.openResolvedUrl(resolved, context: context, urlContext: .generic, navigationController: navigationController, forceExternal: false, forceUpdate: false, openPeer: { peerId, navigation in
-                    
+                context.sharedContext.openResolvedUrl(resolved, context: context, urlContext: .generic, navigationController: navigationController, forceExternal: false, forceUpdate: false, openPeer: { peer, navigation in
+                    // MARK: NAGRAM — 搜索框粘贴的链接解析到会话或消息时要真的打开它；上游这里是空实现。
+                    guard let navigationController else {
+                        return
+                    }
+                    switch navigation {
+                    case let .chat(inputState, subject, peekData):
+                        context.sharedContext.navigateToChatController(NavigateToChatControllerParams(navigationController: navigationController, context: context, chatLocation: .peer(peer), subject: subject, updateTextInputState: inputState, activateInput: inputState != nil ? .text : nil, peekData: peekData))
+                    case .info:
+                        if peer.restrictionText(platform: "ios", contentSettings: context.currentContentSettings.with { $0 }) == nil, let infoController = context.sharedContext.makePeerInfoController(context: context, updatedPresentationData: nil, peer: peer, mode: .generic, avatarInitiallyExpanded: false, fromChat: false, requestsContext: nil) {
+                            navigationController.pushViewController(infoController)
+                        }
+                    case let .withBotStartPayload(startPayload):
+                        context.sharedContext.navigateToChatController(NavigateToChatControllerParams(navigationController: navigationController, context: context, chatLocation: .peer(peer), botStart: startPayload))
+                    case let .withAttachBot(attachBotStart):
+                        context.sharedContext.navigateToChatController(NavigateToChatControllerParams(navigationController: navigationController, context: context, chatLocation: .peer(peer), attachBotStart: attachBotStart))
+                    case let .withBotApp(botAppStart):
+                        context.sharedContext.navigateToChatController(NavigateToChatControllerParams(navigationController: navigationController, context: context, chatLocation: .peer(peer), botAppStart: botAppStart))
+                    case .default:
+                        context.sharedContext.navigateToChatController(NavigateToChatControllerParams(navigationController: navigationController, context: context, chatLocation: .peer(peer)))
+                    }
                 },
                 sendFile: nil,
                 sendSticker: nil,
@@ -451,9 +482,13 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
             }
             |> mapToSignal { query -> Signal<[EnginePeer], NoError> in
                 if let query = query {
-                    return context.account.postbox.searchPeers(query: query.lowercased())
+                    // MARK: NAGRAM
+                    return nagramMatchingPeerRemarkIdsSignal(accountPeerId: context.account.peerId.toInt64(), query: query)
+                    |> mapToSignal { remarkIds in
+                        return context.engine.contacts.searchLocalPeers(query: query.lowercased(), matchingRemarkIds: remarkIds)
+                    }
                     |> map { local -> [EnginePeer] in
-                        return Array(local.compactMap { $0.peer }.prefix(10).map(EnginePeer.init))
+                        return Array(local.compactMap { $0.peer }.prefix(10))
                     }
                 } else {
                     return .single([])
@@ -473,7 +508,7 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
         }
         |> take(1)
 
-        self.suggestedFiltersDisposable.set((combineLatest(suggestedPeers, self.suggestedDates.get(), self.selectedFilterPromise.get(), self.searchQuery.get(), accountPeer)
+        let suggestedFilterInputs = combineLatest(suggestedPeers, self.suggestedDates.get(), self.selectedFilterPromise.get(), self.searchQuery.get(), accountPeer)
         |> mapToSignal { peers, dates, selectedFilter, searchQuery, accountPeer -> Signal<([EnginePeer], [(Date?, Date, String?)], ChatListSearchFilterEntryId?, String?, EnginePeer?), NoError> in
             if searchQuery?.isEmpty ?? true {
                 return .single((peers, dates, selectedFilter?.id, searchQuery, accountPeer))
@@ -481,7 +516,18 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
                 return (.complete() |> delay(0.25, queue: Queue.mainQueue()))
                 |> then(.single((peers, dates, selectedFilter?.id, searchQuery, accountPeer)))
             }
-        } |> map { peers, dates, selectedFilter, searchQuery, accountPeer -> ([ChatListSearchFilter], Bool) in
+        }
+        // MARK: NAGRAM — Suggestions also refresh when a remark changes but the same chat still matches.
+        let selectedFilterPeer = self.searchOptions.get()
+        |> map { $0?.peer?.0 }
+        |> distinctUntilChanged
+        |> mapToSignal { id -> Signal<EnginePeer?, NoError> in
+            guard let id else { return .single(nil) }
+            return context.engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.Peer(id: id))
+        }
+        let suggestedFilters = combineLatest(suggestedFilterInputs, nagramPeerRemarksSignal(accountPeerId: context.account.peerId.toInt64()))
+        |> map { inputs, peerRemarks -> ([ChatListSearchFilter], Bool, [Int64: String]) in
+            let (matchingPeers, dates, selectedFilter, searchQuery, accountPeer) = inputs
             var suggestedFilters: [ChatListSearchFilter] = []
             if !dates.isEmpty {
                 let formatter = DateFormatter()
@@ -496,7 +542,7 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
             let presentationData = context.sharedContext.currentPresentationData.with { $0 }
             
             var existingPeerIds = Set<EnginePeer.Id>()
-            var peers = peers
+            var peers = matchingPeers
             if let accountPeer = accountPeer, let lowercasedQuery = searchQuery?.lowercased(), lowercasedQuery.count > 1 && (presentationData.strings.DialogList_SavedMessages.lowercased().hasPrefix(lowercasedQuery) || "saved messages".hasPrefix(lowercasedQuery)) {
                 peers.insert(accountPeer, at: 0)
             }
@@ -517,7 +563,7 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
                         isGroup = false
                     }
                     
-                    var title: String = peer.displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder)
+                    var title = peer.nagramPeerRemark(in: peerRemarks) ?? peer.displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder) // MARK: NAGRAM
                     var compactDisplayTitle = peer.compactDisplayTitle
                     if peer.id == accountPeer?.id {
                         title = presentationData.strings.DialogList_SavedMessages
@@ -527,11 +573,22 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
                     existingPeerIds.insert(peer.id)
                 }
             }
-            return (suggestedFilters, searchQuery?.hasPrefix("#") ?? false)
+            return (suggestedFilters, searchQuery?.hasPrefix("#") ?? false, peerRemarks)
         }
-        |> deliverOnMainQueue).startStrict(next: { [weak self] filters, hasPublicPosts in
+        self.suggestedFiltersDisposable.set((combineLatest(suggestedFilters, selectedFilterPeer)
+        |> deliverOnMainQueue).startStrict(next: { [weak self] result, selectedFilterPeer in
             guard let strongSelf = self else {
                 return
+            }
+            // MARK: NAGRAM — Keep the selected filter token in sync as well as the suggestions.
+            let (filters, hasPublicPosts, peerRemarks) = result
+            let previousPeer = strongSelf.selectedFilterPeer
+            let previousRemark = previousPeer?.nagramPeerRemark(in: strongSelf.peerRemarks)
+            strongSelf.selectedFilterPeer = selectedFilterPeer
+            strongSelf.peerRemarks = peerRemarks
+            if let selectedFilterPeer, strongSelf.searchOptionsValue?.peer?.0 == selectedFilterPeer.id,
+               previousPeer != selectedFilterPeer || previousRemark != selectedFilterPeer.nagramPeerRemark(in: peerRemarks) {
+                strongSelf.updateSearchOptions(strongSelf.searchOptionsValue)
             }
             var filteredFilters: [ChatListSearchFilter] = []
             if !hasPublicPosts {
@@ -686,7 +743,12 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
             } else {
                 image = UIImage(bundleImageName: "Chat List/Search/User")
             }
-            tokens.append(SearchBarToken(id: ChatListTokenId.peer.rawValue, icon: image, title: peerName, permanent: false))
+            // MARK: NAGRAM — The token keeps filtering the inbox while its display name follows the channel.
+            var title = peerName
+            if let peer = self.selectedFilterPeer, peer.id == peerId, peer.nagramPeerRemarkId != nil {
+                title = peer.nagramPeerRemark(in: self.peerRemarks) ?? peer.compactDisplayTitle
+            }
+            tokens.append(SearchBarToken(id: ChatListTokenId.peer.rawValue, icon: image, title: title, permanent: false))
         }
         
         if let (_, _, dateTitle) = options?.date {
@@ -808,38 +870,10 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
         }
     }
     
-    private func updateFilterContainerNode(layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {
-        var isForum = false
-        if case .forum = self.location {
-            isForum = true
-        }
-        
-        let filters: [ChatListSearchFilter]
-        if let suggestedFilters = self.suggestedFilters, !suggestedFilters.isEmpty {
-            filters = suggestedFilters
-        } else {
-            filters = defaultAvailableSearchPanes(isForum: isForum, hasDownloads: self.hasDownloads, hasPublicPosts: self.showPublicPostsTab).map(\.filter)
-        }
-        
-        var filtersInsets = UIEdgeInsets(top: 0.0, left: 12.0, bottom: layout.insets(options: [.input]).bottom + 34.0, right: 12.0)
-        if layout.insets(options: [.input]).bottom <= 30.0 {
-            filtersInsets = ContainerViewLayout.concentricInsets(bottomInset: layout.insets(options: [.input]).bottom, innerDiameter: 40.0, sideInset: 32.0)
-        } else if layout.insets(options: [.input]).bottom <= 84.0 {
-            filtersInsets.left = 20.0
-            filtersInsets.right = filtersInsets.left
-        }
-        
-        self.filterContainerNode.update(size: CGSize(width: layout.size.width - (layout.safeInsets.left + filtersInsets.left) * 2.0, height: 40.0), sideInset: 0.0, filters: filters.map { .filter($0) }, displayGlobalPostsNewBadge: self.displayGlobalPostsNewBadge, selectedFilter: self.selectedFilter?.id, transitionFraction: self.transitionFraction, presentationData: self.presentationData, transition: .animated(duration: 0.4, curve: .spring))
-    }
-
-    override public func containerLayoutUpdated(_ layout: ContainerViewLayout, navigationBarHeight: CGFloat, transition: ContainedViewLayoutTransition) {
-        super.containerLayoutUpdated(layout, navigationBarHeight: navigationBarHeight, transition: transition)
-        
-        let isFirstTime = self.validLayout == nil
-        self.validLayout = (layout, navigationBarHeight)
-        
-        let topInset = navigationBarHeight
-        
+    /// The search filter bar's frame at the bottom (above the keyboard when it is up). Each side keeps clear of a corner
+    /// block level with the bar (iPhone Duo's side strip: the folded screen's bottom-right block in landscape) and of
+    /// any other safe inset; with equal side insets it is centred as before.
+    private func filterContainerFrame(layout: ContainerViewLayout) -> CGRect {
         var filtersInsets = UIEdgeInsets(top: 0.0, left: 12.0, bottom: layout.insets(options: [.input]).bottom, right: 12.0)
         if filtersInsets.bottom == 84.0 {
             filtersInsets.bottom -= 6.0
@@ -858,11 +892,39 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
         if self.stateValue.selectedMessageIds != nil {
             filtersInsets.bottom += 48.0
         }
+        let height: CGFloat = 40.0
+        let minY = layout.size.height - filtersInsets.bottom - height
+        let sideInsets = layout.sideInsets(forBandFrom: minY, to: minY + height)
+        let left = sideInsets.left + filtersInsets.left
+        let right = sideInsets.right + filtersInsets.right
+        return CGRect(origin: CGPoint(x: left, y: minY), size: CGSize(width: layout.size.width - left - right, height: height))
+    }
+    
+    private func updateFilterContainerNode(layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {
+        var isForum = false
+        if case .forum = self.location {
+            isForum = true
+        }
         
-        // TODO(swiftgram): too high if used from top bar
-        if !SGSimpleSettings.shared.showTabNames { filtersInsets.bottom += 16.0 }
+        let filters: [ChatListSearchFilter]
+        if let suggestedFilters = self.suggestedFilters, !suggestedFilters.isEmpty {
+            filters = suggestedFilters
+        } else {
+            filters = defaultAvailableSearchPanes(isForum: isForum, hasDownloads: self.hasDownloads, hasPublicPosts: self.showPublicPostsTab).map(\.filter)
+        }
+        
+        self.filterContainerNode.update(size: self.filterContainerFrame(layout: layout).size, sideInset: 0.0, filters: filters.map { .filter($0) }, displayGlobalPostsNewBadge: self.displayGlobalPostsNewBadge, selectedFilter: self.selectedFilter?.id, transitionFraction: self.transitionFraction, presentationData: self.presentationData, transition: .animated(duration: 0.4, curve: .spring))
+    }
 
-        transition.updateFrame(node: self.filterContainerNode, frame: CGRect(origin: CGPoint(x: layout.safeInsets.left + filtersInsets.left, y: layout.size.height - filtersInsets.bottom - 40.0), size: CGSize(width: layout.size.width - (layout.safeInsets.left + filtersInsets.left) * 2.0, height: 40.0)))
+    override public func containerLayoutUpdated(_ layout: ContainerViewLayout, navigationBarHeight: CGFloat, transition: ContainedViewLayoutTransition) {
+        super.containerLayoutUpdated(layout, navigationBarHeight: navigationBarHeight, transition: transition)
+        
+        let isFirstTime = self.validLayout == nil
+        self.validLayout = (layout, navigationBarHeight)
+        
+        let topInset = navigationBarHeight
+        
+        transition.updateFrame(node: self.filterContainerNode, frame: self.filterContainerFrame(layout: layout))
         self.updateFilterContainerNode(layout: layout, transition: transition)
         
         self.filterContainerNode.isHidden = !self.displaySearchFilters
@@ -913,7 +975,7 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
                     }
                     |> deliverOnMainQueue).startStandalone(next: { messages in
                         if let strongSelf = self, !messages.isEmpty {
-                            let shareController = strongSelf.context.sharedContext.makeShareController(context: strongSelf.context, params: ShareControllerParams(subject: .messages(messages.sorted(by: { lhs, rhs in
+                            let shareController = strongSelf.context.sharedContext.makeShareScreen(context: strongSelf.context, params: ShareControllerParams(subject: .messages(messages.sorted(by: { lhs, rhs in
                                 return lhs.index < rhs.index
                             }).map({ $0._asMessage() })), externalShare: true, immediateExternalShare: true))
                             strongSelf.dismissInput()
@@ -1048,14 +1110,22 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
         }
         
         bottomInset += 44.0
-        
+        // MARK: NAGRAM — 从下往上显示时结果停在列表底端，底部浮着的分类栏和搜索框会挡住最贴近它们的几行，
+        // 留白要到分类栏上沿为止。
+        var paneBottomInset = bottomInset
+        if self.nagramBottomUp && NagramSettings.shared.bottomUpGlobalSearchResults && self.displaySearchFilters {
+            paneBottomInset = max(bottomInset, layout.size.height - self.filterContainerNode.frame.minY + 8.0)
+        }
+
         let edgeEffectHeight: CGFloat = bottomInset + 8.0
         let edgeEffectFrame = CGRect(origin: CGPoint(x: 0.0, y: layout.size.height - edgeEffectHeight), size: CGSize(width: layout.size.width, height: edgeEffectHeight))
         transition.updateFrame(view: self.edgeEffectView, frame: edgeEffectFrame)
         self.edgeEffectView.update(content: self.presentationData.theme.list.plainBackgroundColor, rect: edgeEffectFrame, edge: .bottom, edgeSize: min(edgeEffectHeight, 50.0), transition: ComponentTransition(transition))
         transition.updateAlpha(layer: self.edgeEffectView.layer, alpha: edgeEffectHeight > 21.0 ? 1.0 : 0.0)
 
-        self.paneContainerNode.update(size: CGSize(width: layout.size.width, height: layout.size.height), sideInset: layout.safeInsets.left, topInset: topInset, bottomInset: bottomInset, visibleHeight: layout.size.height, presentationData: self.presentationData, availablePanes: availablePanes, transition: transition)
+        // Per side: on iPhone Duo the right (or left) safe inset is the side strip, which the results must not
+        // run under; elsewhere the two are equal and this is the old symmetric inset.
+        self.paneContainerNode.update(size: CGSize(width: layout.size.width, height: layout.size.height), sideInsets: UIEdgeInsets(top: 0.0, left: layout.safeInsets.left, bottom: 0.0, right: layout.safeInsets.right), topInset: topInset, bottomInset: paneBottomInset, visibleHeight: layout.size.height, presentationData: self.presentationData, availablePanes: availablePanes, transition: transition)
     }
     
     private var currentMessages: ([EnginePeer.Id: EnginePeer], [EngineMessage.Id: EngineMessage]) {
@@ -1587,18 +1657,19 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
                     text = messages.count == 1 ? presentationData.strings.Conversation_ForwardTooltip_SavedMessages_One : presentationData.strings.Conversation_ForwardTooltip_SavedMessages_Many
                     savedMessages = true
                 } else {
+                    // MARK: NAGRAM
                     if displayPeers.count == 1, let peer = displayPeers.first {
-                        var peerName = peer.id == strongSelf.context.account.peerId ? presentationData.strings.DialogList_SavedMessages : peer.displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder)
+                        var peerName = peer.id == strongSelf.context.account.peerId ? presentationData.strings.DialogList_SavedMessages : (peer.nagramPeerRemark(in: strongSelf.peerRemarks) ?? peer.displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder))
                         peerName = peerName.replacingOccurrences(of: "**", with: "")
                         text = messages.count == 1 ? presentationData.strings.Conversation_ForwardTooltip_Chat_One(peerName).string : presentationData.strings.Conversation_ForwardTooltip_Chat_Many(peerName).string
                     } else if displayPeers.count == 2, let firstPeer = displayPeers.first, let secondPeer = displayPeers.last {
-                        var firstPeerName = firstPeer.id == strongSelf.context.account.peerId ? presentationData.strings.DialogList_SavedMessages : firstPeer.displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder)
+                        var firstPeerName = firstPeer.id == strongSelf.context.account.peerId ? presentationData.strings.DialogList_SavedMessages : (firstPeer.nagramPeerRemark(in: strongSelf.peerRemarks) ?? firstPeer.displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder))
                         firstPeerName = firstPeerName.replacingOccurrences(of: "**", with: "")
-                        var secondPeerName = secondPeer.id == strongSelf.context.account.peerId ? presentationData.strings.DialogList_SavedMessages : secondPeer.displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder)
+                        var secondPeerName = secondPeer.id == strongSelf.context.account.peerId ? presentationData.strings.DialogList_SavedMessages : (secondPeer.nagramPeerRemark(in: strongSelf.peerRemarks) ?? secondPeer.displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder))
                         secondPeerName = secondPeerName.replacingOccurrences(of: "**", with: "")
                         text = messages.count == 1 ? presentationData.strings.Conversation_ForwardTooltip_TwoChats_One(firstPeerName, secondPeerName).string : presentationData.strings.Conversation_ForwardTooltip_TwoChats_Many(firstPeerName, secondPeerName).string
                     } else if let peer = displayPeers.first {
-                        var peerName = peer.displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder)
+                        var peerName = (peer.nagramPeerRemark(in: strongSelf.peerRemarks) ?? peer.displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder))
                         peerName = peerName.replacingOccurrences(of: "**", with: "")
                         text = messages.count == 1 ? presentationData.strings.Conversation_ForwardTooltip_ManyChats_One(peerName, "\(displayPeers.count - 1)").string : presentationData.strings.Conversation_ForwardTooltip_ManyChats_Many(peerName, "\(displayPeers.count - 1)").string
                     } else {
@@ -1759,11 +1830,11 @@ private final class MessageContextExtractedContentSource: ContextExtractedConten
     }
     
     func takeView() -> ContextControllerTakeViewInfo? {
-        return ContextControllerTakeViewInfo(containingItem: .node(self.sourceNode), contentAreaInScreenSpace: UIScreen.main.bounds)
+        return ContextControllerTakeViewInfo(containingItem: .node(self.sourceNode), contentAreaInScreenSpace: mainWindowScreenBounds)
     }
     
     func putBack() -> ContextControllerPutBackViewInfo? {
-        return ContextControllerPutBackViewInfo(contentAreaInScreenSpace: UIScreen.main.bounds)
+        return ContextControllerPutBackViewInfo(contentAreaInScreenSpace: mainWindowScreenBounds)
     }
 }
 

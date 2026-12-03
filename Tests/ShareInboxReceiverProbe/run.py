@@ -25,10 +25,10 @@ def compile(name, args):
 def module(name, files):
     compile(name, ['-parse-as-library', '-emit-module', '-emit-library', '-static', '-module-name', name, *files, '-emit-module-path', out/(name+'.swiftmodule'), '-o', out/('lib'+name+'.a')])
 
-module('SGAppGroupIdentifier', list((SOURCE/'Swiftgram/SGAppGroupIdentifier/Sources').glob('*.swift')))
+module('WyGramSupport', list((SOURCE/'Nagram/WyGramSupport/Sources').glob('*.swift')))
 module('SwiftSignalKit', list((SOURCE/'submodules/SSignalKit/SwiftSignalKit/Source').glob('*.swift')) + list((SOURCE/'Swiftgram/SGSwiftSignalKit/Sources').glob('*.swift')))
 hashes = {}
-for name, path in [('LegacyReceiver', a.baseline_presenter.resolve()), ('FixedReceiver', SOURCE/'submodules/TelegramUI/Sources/WyGramShareInboxPresenter.swift')]:
+for name, path in [('LegacyReceiver', a.baseline_presenter.resolve()), ('FixedReceiver', SOURCE/'Nagram/WyGramApp/Sources/WyGramShareInboxPresenter.swift')]:
     raw = path.read_text()
     hashes[name] = hashlib.sha256(raw.encode()).hexdigest()
     # Compile the production receiver's complete readiness/lifecycle section.
@@ -51,12 +51,12 @@ for name, path in [('LegacyReceiver', a.baseline_presenter.resolve()), ('FixedRe
             return true
         }
         func finishForProbe() { self.coordinator?.finished() }'''
-    (out/(name+'.swift')).write_text('import Foundation\nimport UIKit\nimport SwiftSignalKit\nimport SGAppGroupIdentifier\n'+s+'var testInboxes: [WyGramShareInbox] = []\nvar presentations: [String] = []\n'+present+'\ndeinit { self.readyDisposable.dispose() }\n}\n')
+    (out/(name+'.swift')).write_text('import Foundation\nimport UIKit\nimport SwiftSignalKit\nimport WyGramSupport\n'+s+'var testInboxes: [WyGramShareInbox] = []\nvar presentations: [String] = []\n'+present+'\ndeinit { self.readyDisposable.dispose() }\n}\n')
 
 app = out/'ShareReceiverProbe.app'
 app.mkdir(exist_ok=True)
 shutil.copy2(HERE/'Info.plist', app/'Info.plist')
-compile('probe', ['-parse-as-library', '-I', out, '-L', out, '-lSGAppGroupIdentifier', '-lSwiftSignalKit', SOURCE/'submodules/TelegramUI/Sources/WyGramShareInboxCoordinator.swift', out/'LegacyReceiver.swift', out/'FixedReceiver.swift', HERE/'Probe.swift', '-o', app/'ShareReceiverProbe'])
+compile('probe', ['-parse-as-library', '-I', out, '-L', out, '-lWyGramSupport', '-lSwiftSignalKit', SOURCE/'Nagram/WyGramApp/Sources/WyGramShareInboxCoordinator.swift', out/'LegacyReceiver.swift', out/'FixedReceiver.swift', HERE/'Probe.swift', '-o', app/'ShareReceiverProbe'])
 reports = []
 for device, label in [('451E6ACC-A19F-4FDB-8F3E-0D341CB8CD65', '18promax'), ('6DC4A68B-8997-4231-9078-9458E498C013', '15pro')]:
     run([simctl, 'boot', device])

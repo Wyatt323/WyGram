@@ -27,8 +27,20 @@ final class ChatMessageThrottledProcessingManager {
         }
     }
     
-    func add(_ messageIds: [EngineMessageAndThreadId]) {
+    func reset() {
         self.queue.async {
+            self.processedList.removeAll()
+            self.processed.removeAll()
+            self.buffer.removeAll()
+        }
+    }
+    
+    func add(_ messageIds: [EngineMessageAndThreadId]) {
+        self.queue.async { [weak self] in
+            guard let self else {
+                return
+            }
+
             let timestamp = CFAbsoluteTimeGetCurrent()
             
             for id in messageIds {

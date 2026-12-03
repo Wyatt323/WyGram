@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <limits.h>
 
 #import <CommonCrypto/CommonCrypto.h>
 #import <CommonCrypto/CommonDigest.h>
@@ -92,6 +93,10 @@ typedef struct __CodeDirectory {
 } CS_CodeDirectory;
 
 static MTPKCS * _Nullable parseSignature(const char* buffer, size_t size) {
+    // MARK: NAGRAM — signing metadata is optional and every nested range must fit its container.
+    if (size < sizeof(CS_SuperBlob)) {
+        return nil;
+    }
     CS_SuperBlob* sb = (CS_SuperBlob*)buffer;
     if (OSSwapBigToHostInt32(sb->blob.magic) != kSecCodeMagicEmbeddedSignature)
     {
@@ -99,23 +104,32 @@ static MTPKCS * _Nullable parseSignature(const char* buffer, size_t size) {
     }
     
     uint32_t count = OSSwapBigToHostInt32(sb->count);
+    uint32_t length = OSSwapBigToHostInt32(sb->blob.length);
+    if (length < sizeof(CS_SuperBlob) || length > size || count > (length - sizeof(CS_SuperBlob)) / sizeof(CS_BlobIndex)) {
+        return nil;
+    }
     
     for (uint32_t i = 0; i < count; i++)
     {
         uint32_t offset = OSSwapBigToHostInt32(sb->index[i].offset);
+        if (offset > length - sizeof(CS_Blob)) {
+            return nil;
+        }
         
         const CS_Blob* blobMem = (const CS_Blob*)(buffer + offset);
         CS_Blob blob;
         memcpy(&blob, blobMem, sizeof(CS_Blob));
+        uint32_t blobLength = OSSwapBigToHostInt32(blob.length);
+        if (blobLength < sizeof(CS_Blob) || blobLength > length - offset) {
+            return nil;
+        }
         
         if (OSSwapBigToHostInt32(blob.magic) == 0xfade0b01) // signature
         {
-            printf("Embedded signature, length: %d\n", OSSwapBigToHostInt32(blob.length));
-            
-            if (OSSwapBigToHostInt32(blob.length) != 8)
+            if (blobLength > 8 && blobLength - 8 <= INT_MAX)
             {
                 const unsigned char* message = (const unsigned char*)buffer + offset + 8;
-                MTPKCS *result = [MTPKCS parse:message size:(OSSwapBigToHostInt32(blob.length) - 8)];
+                MTPKCS *result = [MTPKCS parse:message size:(int)(blobLength - 8)];
                 return result;
             }
         }
@@ -125,9 +139,12 @@ static MTPKCS * _Nullable parseSignature(const char* buffer, size_t size) {
 }
 
 static MTPKCS * _Nullable parseArch(const char* buffer, size_t size) {
+    if (size < sizeof(struct mach_header)) {
+        return nil;
+    }
     uint32_t (*swap32)(uint32_t) = funcNoSwap32;
     
-    uint32_t offset = 0;
+    size_t offset = 0;
     
     const struct mach_header* header = (struct mach_header*)(buffer + offset);
     
@@ -146,22 +163,34 @@ static MTPKCS * _Nullable parseArch(const char* buffer, size_t size) {
             return nil;
     }
     
-    const NXArchInfo *archInfo = NXGetArchInfoFromCpuType(swap32(header->cputype), swap32(header->cpusubtype));
-    if (archInfo != NULL) {
-        printf("Architecture: %s\n", archInfo->name);
-    }
-    
     uint32_t commandCount = swap32(header->ncmds);
+    uint32_t commandsSize = swap32(header->sizeofcmds);
+    if (offset > size || commandsSize > size - offset || commandCount > commandsSize / sizeof(struct load_command)) {
+        return nil;
+    }
+    size_t commandsEnd = offset + commandsSize;
     
     for (uint32_t i = 0; i < commandCount; i++) {
+        if (offset > commandsEnd || sizeof(struct load_command) > commandsEnd - offset) {
+            return nil;
+        }
         const struct load_command* loadCommand = (const struct load_command*)(buffer + offset);
         uint32_t commandSize = swap32(loadCommand->cmdsize);
+        if (commandSize < sizeof(struct load_command) || commandSize > commandsEnd - offset) {
+            return nil;
+        }
         
         uint32_t commandType = swap32(loadCommand->cmd);
         if (commandType == LC_CODE_SIGNATURE) {
+            if (commandSize < sizeof(struct linkedit_data_command)) {
+                return nil;
+            }
             const struct linkedit_data_command* dataCommand = (const struct linkedit_data_command*)(buffer + offset);
             uint32_t dataOffset = swap32(dataCommand->dataoff);
             uint32_t dataSize = swap32(dataCommand->datasize);
+            if (dataOffset > size || dataSize > size - dataOffset) {
+                return nil;
+            }
             
             return parseSignature(buffer + dataOffset, dataSize);
         }
@@ -173,12 +202,18 @@ static MTPKCS * _Nullable parseArch(const char* buffer, size_t size) {
 }
 
 static MTPKCS * _Nullable parseFat(const char *buffer, size_t size) {
+    if (size < sizeof(struct fat_header)) {
+        return nil;
+    }
     size_t offset = 0;
     
     const struct fat_header* fatHeader = (const struct fat_header*)(buffer + offset);
     offset += sizeof(*fatHeader);
     
     uint32_t archCount = OSSwapBigToHostInt32(fatHeader->nfat_arch);
+    if (archCount > (size - offset) / sizeof(struct fat_arch)) {
+        return nil;
+    }
     
     for (uint32_t i = 0; i < archCount; i++) {
         const struct fat_arch* arch = (const struct fat_arch*)(buffer + offset);
@@ -186,6 +221,9 @@ static MTPKCS * _Nullable parseFat(const char *buffer, size_t size) {
         
         uint32_t archOffset = OSSwapBigToHostInt32(arch->offset);
         uint32_t archSize = OSSwapBigToHostInt32(arch->size);
+        if (archOffset > size || archSize > size - archOffset) {
+            return nil;
+        }
         
         MTPKCS *result = parseArch(buffer + archOffset, archSize);
         if (result != nil) {
@@ -197,6 +235,9 @@ static MTPKCS * _Nullable parseFat(const char *buffer, size_t size) {
 }
 
 static MTPKCS * _Nullable parseMachO(const char* buffer, size_t size) {
+    if (buffer == NULL || size < sizeof(uint32_t)) {
+        return nil;
+    }
     const uint32_t* magic = (const uint32_t*)buffer;
     
     if (*magic == FAT_CIGAM || *magic == FAT_MAGIC) {
@@ -216,17 +257,15 @@ static MTPKCS * _Nullable checkSignature(const char *filename) {
     }
     
     struct stat st;
-    fstat(fd, &st);
+    if (fstat(fd, &st) != 0 || st.st_size <= 0 || (uint64_t)st.st_size > SIZE_MAX) {
+        close(fd);
+        return nil;
+    }
     
     buffer = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_FILE|MAP_PRIVATE, fd, 0);
     
     if (buffer == MAP_FAILED) {
-        if (buffer) {
-            munmap(buffer, (size_t)st.st_size);
-        }
-        if (fd != -1) {
-            close(fd);
-        }
+        close(fd);
         return nil;
     }
     

@@ -1,4 +1,3 @@
-import SGStrings
 import Foundation
 import UIKit
 import Display
@@ -202,44 +201,30 @@ public func deleteAccountOptionsController(context: AccountContext, navigationCo
         |> take(1)
         |> deliverOnMainQueue
         ).start(next: { accountAndPeer, accountsAndPeers in
-            var maximumAvailableAccounts: Int = maximumSwiftgramNumberOfAccounts
+            // MARK: NAGRAM
+            var maximumAvailableAccounts = maximumNumberOfAccounts
             if accountAndPeer?.1.isPremium == true && !context.account.testingEnvironment {
-                maximumAvailableAccounts = maximumSwiftgramNumberOfAccounts
+                maximumAvailableAccounts = maximumPremiumNumberOfAccounts
             }
             var count: Int = 1
             for (accountContext, peer, _) in accountsAndPeers {
                 if !accountContext.account.testingEnvironment {
                     if peer.isPremium {
-                        maximumAvailableAccounts = maximumSwiftgramNumberOfAccounts
+                        maximumAvailableAccounts = maximumPremiumNumberOfAccounts
                     }
                     count += 1
                 }
             }
 
             if count >= maximumAvailableAccounts {
-                var replaceImpl: ((ViewController) -> Void)?
-                let controller = PremiumLimitScreen(context: context, subject: .accounts, count: Int32(count), action: {
-                    let controller = PremiumIntroScreen(context: context, source: .accounts)
-                    replaceImpl?(controller)
-                    return true
-                })
-                replaceImpl = { [weak controller] c in
-                    controller?.replace(with: c)
-                }
-                pushControllerImpl?(controller)
+                // MARK: NAGRAM — Both account limits are 10, so Premium cannot raise this limit.
+                let presentationData = context.sharedContext.currentPresentationData.with { $0 }
+                presentControllerImpl?(textAlertController(context: context, title: nil, text: presentationData.strings.Premium_MaxAccountsFinalText("\(maximumAvailableAccounts)").string, actions: [
+                    TextAlertAction(type: .defaultAction, title: presentationData.strings.Common_OK, action: {})
+                ], parseMarkdown: true), nil)
             } else {
-                if count + 1 > maximumSafeNumberOfAccounts {
-                    let presentationData = context.sharedContext.currentPresentationData.with { $0 }
-                    let alertController = textAlertController(context: context, title: presentationData.strings.ChatList_DeleteSavedMessagesConfirmationTitle, text: i18n("Auth.AccountBackupReminder", presentationData.strings.baseLanguageCode), actions: [
-                        TextAlertAction(type: .defaultAction, title: presentationData.strings.Common_OK, action: {
-                            context.sharedContext.beginNewAuth(testingEnvironment: context.account.testingEnvironment)
-                        })
-                    ], dismissOnOutsideTap: false)
-                    presentControllerImpl?(alertController, nil)
-                } else {
-                    context.sharedContext.beginNewAuth(testingEnvironment: context.account.testingEnvironment)
-                }
-                
+                context.sharedContext.beginNewAuth(testingEnvironment: context.account.testingEnvironment)
+
                 dismissImpl?()
             }
         })
@@ -276,10 +261,12 @@ public func deleteAccountOptionsController(context: AccountContext, navigationCo
     }, setPasscode: {
         context.engine.accountData.addAppLogEvent(type: "deactivate.options_passcode_tap")
         
-        let _ = passcodeOptionsAccessController(context: context, pushController: { controller in
+        let _ = passcodeOptionsAccessController(context: context, replaceController: { controller in
             replaceTopControllerImpl?(controller, false)
-        }, completion: { _ in
-            replaceTopControllerImpl?(passcodeOptionsController(context: context), false)
+        }, authorizationCompleted: { result in
+            guard case let .success(session) = result else { return }
+            guard let replaceTopControllerImpl else { session.invalidate(); return }
+            replaceTopControllerImpl(passcodeOptionsController(context: context, settingsSession: session), false)
         }).start(next: { controller in
             if let controller = controller {
                 pushControllerImpl?(controller)
@@ -425,7 +412,7 @@ public func deleteAccountOptionsController(context: AccountContext, navigationCo
 
         var hasPasscode = false
         switch accessChallengeData.data {
-            case .numericalPassword, .plaintextPassword:
+            case .numericalPassword, .plaintextPassword, .secured:
                 hasPasscode = true
             default:
                 break
@@ -447,7 +434,7 @@ public func deleteAccountOptionsController(context: AccountContext, navigationCo
     presentControllerImpl = { [weak controller] value, arguments in
         controller?.present(value, in: .window(.root), with: arguments ?? ViewControllerPresentationArguments(presentationAnimation: .modalSheet))
     }
-    replaceTopControllerImpl = { [weak navigationController] c, complex in
+    replaceTopControllerImpl = { [weak navigationController, controller] c, complex in
         if complex {
             navigationController?.pushViewController(c, completion: { [weak navigationController, weak controller, weak c] in
                 if let navigationController = navigationController {
@@ -479,4 +466,3 @@ public func deleteAccountOptionsController(context: AccountContext, navigationCo
 
     return controller
 }
-

@@ -1,5 +1,6 @@
-import SGAppGroupIdentifier
+import WyGramSupport
 import UIKit
+import PasscodeCore
 import UserNotifications
 import UserNotificationsUI
 import TelegramUI
@@ -25,7 +26,10 @@ class NotificationViewController: UIViewController, UNNotificationContentExtensi
             
             let languagesCategory = "ios"
             
-            let maybeAppGroupUrl = WyGramDirectShare.sharedAccountGroup()?.accountURL
+            let appGroupName = "group.\(baseAppBundleId)"
+            try! PasscodeEnvironment.shared.configure(PasscodeConfiguration(appGroupIdentifier: appGroupName, processRole: .appExtension))
+            // MARK: NAGRAM — keep extensions on the explicitly shared WyGram account parent.
+    let maybeAppGroupUrl = WyGramDirectShare.sharedAccountGroup()?.accountURL
             
             guard let appGroupUrl = maybeAppGroupUrl else {
                 return

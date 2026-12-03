@@ -1,9 +1,5 @@
 load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library")
 
-sgdeps = [
-    "//Swiftgram/SGSimpleSettings:SGSimpleSettings"
-]
-
 swift_library(
     name = "GalleryUI",
     module_name = "GalleryUI",
@@ -13,7 +9,14 @@ swift_library(
     copts = [
         "-warnings-as-errors",
     ],
-    deps = sgdeps + [
+    deps = [
+        "//Nagram/SensitiveMedia:NagramSensitiveMedia", # MARK: NAGRAM
+        "//Nagram/MediaActions:NagramMediaActions", # MARK: NAGRAM
+        # MARK: NAGRAM — localized media information.
+        "//Nagram/Strings:NagramStrings",
+        # MARK: NAGRAM
+        "//Nagram/MediaMetadata:NagramMediaMetadata",
+        "//submodules/UrlWhitelist",
         "//submodules/SSignalKit/SwiftSignalKit:SwiftSignalKit",
         "//submodules/AsyncDisplayKit:AsyncDisplayKit",
         "//submodules/Display:Display",
@@ -80,6 +83,9 @@ swift_library(
         "//submodules/TelegramUI/Components/GlassControls",
         "//submodules/TelegramUI/Components/VideoPlaybackControlsComponent",
         "//submodules/UIKitRuntimeUtils",
+        # MARK: NAGRAM
+        "//Nagram/Settings:NagramSettings",
+        "//Nagram/SettingsSignal:NagramSettingsSignal", # MARK: NAGRAM
     ],
     visibility = [
         "//visibility:public",

@@ -1,5 +1,3 @@
-import SGAPIToken
-import SGAPIWebSettings
 import Foundation
 import UIKit
 import Display
@@ -25,6 +23,8 @@ import UndoUI
 import NewSessionInfoScreen
 import PresentationDataUtils
 import GlobalControlPanelsContext
+import NagramSettingsSignal // MARK: NAGRAM
+import NagramSettings // MARK: NAGRAM
 
 public enum ChatListNodeMode {
     case chatList(appendContacts: Bool)
@@ -83,7 +83,6 @@ public final class ChatListNodeInteraction {
     }
     
     let activateSearch: () -> Void
-    let openSGAnnouncement: (String, String, Bool, Bool) -> Void
     let peerSelected: (EnginePeer, EnginePeer?, Int64?, ChatListNodeEntryPromoInfo?, Bool) -> Void
     let disabledPeerSelected: (EnginePeer, Int64?, ChatListDisabledPeerReason) -> Void
     let togglePeerSelected: (EnginePeer, Int64?) -> Void
@@ -132,11 +131,16 @@ public final class ChatListNodeInteraction {
     let openUrl: (String) -> Void
     
     public var searchTextHighightState: String?
+    // MARK: NAGRAM — hide 规则清空预览消息后走这条路径打开会话，等价于 peerSelected 但不激活输入框。
+    public var nagramPeerSelectedWithoutActivatingInput: ((EnginePeer, Int64?, ChatListNodeEntryPromoInfo?) -> Void)?
     var highlightedChatLocation: ChatListHighlightedLocation?
     
     var isSearchMode: Bool = false
     
     var isInlineMode: Bool = false
+    /// The list hosted by the chat side list (`ChatListControllerImpl.isSideList`).
+    var isSideListMode: Bool = false
+    var openSideListAllThreads: (() -> Void)?
     var inlineNavigationLocation: ChatListHighlightedLocation?
     
     let animationCache: AnimationCache
@@ -147,8 +151,6 @@ public final class ChatListNodeInteraction {
         animationCache: AnimationCache,
         animationRenderer: MultiAnimationRenderer,
         activateSearch: @escaping () -> Void,
-        // MARK: Swiftgram
-        openSGAnnouncement: @escaping (String, String, Bool, Bool) -> Void = { _, _, _, _ in },
         peerSelected: @escaping (EnginePeer, EnginePeer?, Int64?, ChatListNodeEntryPromoInfo?, Bool) -> Void,
         disabledPeerSelected: @escaping (EnginePeer, Int64?, ChatListDisabledPeerReason) -> Void,
         togglePeerSelected: @escaping (EnginePeer, Int64?) -> Void,
@@ -197,7 +199,6 @@ public final class ChatListNodeInteraction {
         openUrl: @escaping (String) -> Void
     ) {
         self.activateSearch = activateSearch
-        self.openSGAnnouncement = openSGAnnouncement
         self.peerSelected = peerSelected
         self.disabledPeerSelected = disabledPeerSelected
         self.togglePeerSelected = togglePeerSelected
@@ -464,6 +465,8 @@ private func mappedInsertEntries(context: AccountContext, nodeInteraction: ChatL
             let forumTopicData = peerEntry.forumTopicData
             let topForumTopicItems = peerEntry.topForumTopicItems
             let revealed = peerEntry.revealed
+            let nagramIgnoreUnreadBadge = peerEntry.nagramIgnoreUnreadBadge // MARK: NAGRAM
+            let nagramSuppressActivateInput = peerEntry.nagramSuppressActivateInput // MARK: NAGRAM
         
             switch mode {
                 case .chatList:
@@ -488,7 +491,7 @@ private func mappedInsertEntries(context: AccountContext, nodeInteraction: ChatL
                             mediaDraftContentType: peerEntry.mediaDraftContentType,
                             inputActivities: inputActivities,
                             promoInfo: promoInfo,
-                            ignoreUnreadBadge: false,
+                            ignoreUnreadBadge: nagramIgnoreUnreadBadge,
                             displayAsMessage: false,
                             hasFailedMessages: hasFailedMessages,
                             forumTopicData: forumTopicData,
@@ -502,7 +505,9 @@ private func mappedInsertEntries(context: AccountContext, nodeInteraction: ChatL
                             },
                             requiresPremiumForMessaging: peerEntry.requiresPremiumForMessaging,
                             displayAsTopicList: peerEntry.displayAsTopicList,
-                            tags: chatListItemTags(location: location, accountPeerId: context.account.peerId, isPremium: isPremium, peer: peer.chatMainPeer, isUnread: combinedReadState?.isUnread ?? false, isMuted: isRemovedFromTotalUnreadCount, isContact: isContact, hasUnseenMentions: hasUnseenMentions, chatListFilters: chatListFilters)
+                            tags: chatListItemTags(location: location, accountPeerId: context.account.peerId, isPremium: isPremium, peer: peer.chatMainPeer, isUnread: (combinedReadState?.isUnread ?? false) && !nagramIgnoreUnreadBadge, isMuted: isRemovedFromTotalUnreadCount, isContact: isContact, hasUnseenMentions: hasUnseenMentions, chatListFilters: chatListFilters),
+                            isSideListAllThreadsItem: peerEntry.isSideListAllThreadsItem,
+                            nagramSuppressActivateInput: nagramSuppressActivateInput // MARK: NAGRAM
                         )),
                         editing: editing,
                         hasActiveRevealControls: hasActiveRevealControls,
@@ -510,7 +515,8 @@ private func mappedInsertEntries(context: AccountContext, nodeInteraction: ChatL
                         header: nil,
                         enabledContextActions: .auto,
                         hiddenOffset: threadInfo?.isHidden == true && !revealed,
-                        interaction: nodeInteraction
+                        interaction: nodeInteraction,
+                        nagramPeerRemark: peerEntry.nagramPeerRemark // MARK: NAGRAM
                     ), directionHint: entry.directionHint)
                 case let .peers(filter, isSelecting, _, _, filters, displayAutoremoveTimeout, displayPresence):
                     let itemPeer = peer.chatOrMonoforumMainPeer
@@ -647,7 +653,12 @@ private func mappedInsertEntries(context: AccountContext, nodeInteraction: ChatL
                     var isCommunity = false
                     if let peer = chatPeer, case let .channel(channel) = peer, channel.isForumOrMonoForum {
                         isForum = true
-                        if editing {
+                        // A forum can only be selected via one of its topics in pickers that forward
+                        // INTO a chat (isSelecting == false, e.g. forward/share). Pickers that merely
+                        // collect peer ids (isSelecting == true: privacy exceptions, folder include /
+                        // exclude, auto-delete, paid-message fees) need no topic, so the forum itself
+                        // stays selectable there.
+                        if editing && !isSelecting {
                             enabled = false
                         }
                     } else if isIncludedCommunityContainer(chatPeer, filter: filter) {
@@ -658,7 +669,7 @@ private func mappedInsertEntries(context: AccountContext, nodeInteraction: ChatL
                     }
                 
                     var selectable = editing
-                    if isForum || isCommunity {
+                    if (isForum && !isSelecting) || isCommunity {
                         selectable = false
                     }
 
@@ -669,6 +680,7 @@ private func mappedInsertEntries(context: AccountContext, nodeInteraction: ChatL
                         context: context,
                         peerMode: .generalSearch(isSavedMessages: false),
                         peer: peerContent,
+                        nagramPeerRemark: peerEntry.nagramPeerRemark, // MARK: NAGRAM
                         status: status,
                         requiresPremiumForMessaging: peerEntry.requiresPremiumForMessaging,
                         enabled: enabled,
@@ -684,7 +696,7 @@ private func mappedInsertEntries(context: AccountContext, nodeInteraction: ChatL
                                     nodeInteraction.peerSelected(chatPeer, nil, threadId, nil, false)
                                 }
                             }
-                        }, disabledAction: ((isForum || isCommunity) && editing) && !peerEntry.requiresPremiumForMessaging ? nil : { _ in
+                        }, disabledAction: (((isForum && !isSelecting) || isCommunity) && editing) && !peerEntry.requiresPremiumForMessaging ? nil : { _ in
                             if let chatPeer = chatPeer {
                                 nodeInteraction.disabledPeerSelected(chatPeer, threadId, peerEntry.requiresPremiumForMessaging ? .premiumRequired : .generic)
                             }
@@ -831,6 +843,8 @@ private func mappedUpdateEntries(context: AccountContext, nodeInteraction: ChatL
                 let forumTopicData = peerEntry.forumTopicData
                 let topForumTopicItems = peerEntry.topForumTopicItems
                 let revealed = peerEntry.revealed
+                let nagramIgnoreUnreadBadge = peerEntry.nagramIgnoreUnreadBadge // MARK: NAGRAM
+                let nagramSuppressActivateInput = peerEntry.nagramSuppressActivateInput // MARK: NAGRAM
             
                 switch mode {
                     case .chatList:
@@ -855,7 +869,7 @@ private func mappedUpdateEntries(context: AccountContext, nodeInteraction: ChatL
                                 mediaDraftContentType: peerEntry.mediaDraftContentType,
                                 inputActivities: inputActivities,
                                 promoInfo: promoInfo,
-                                ignoreUnreadBadge: false,
+                                ignoreUnreadBadge: nagramIgnoreUnreadBadge,
                                 displayAsMessage: false,
                                 hasFailedMessages: hasFailedMessages,
                                 forumTopicData: forumTopicData,
@@ -869,7 +883,9 @@ private func mappedUpdateEntries(context: AccountContext, nodeInteraction: ChatL
                                 },
                                 requiresPremiumForMessaging: peerEntry.requiresPremiumForMessaging,
                                 displayAsTopicList: peerEntry.displayAsTopicList,
-                                tags: chatListItemTags(location: location, accountPeerId: context.account.peerId, isPremium: isPremium, peer: peer.chatMainPeer, isUnread: combinedReadState?.isUnread ?? false, isMuted: isRemovedFromTotalUnreadCount, isContact: isContact, hasUnseenMentions: hasUnseenMentions, chatListFilters: chatListFilters)
+                                tags: chatListItemTags(location: location, accountPeerId: context.account.peerId, isPremium: isPremium, peer: peer.chatMainPeer, isUnread: (combinedReadState?.isUnread ?? false) && !nagramIgnoreUnreadBadge, isMuted: isRemovedFromTotalUnreadCount, isContact: isContact, hasUnseenMentions: hasUnseenMentions, chatListFilters: chatListFilters),
+                                isSideListAllThreadsItem: peerEntry.isSideListAllThreadsItem,
+                                nagramSuppressActivateInput: nagramSuppressActivateInput // MARK: NAGRAM
                             )),
                             editing: editing,
                             hasActiveRevealControls: hasActiveRevealControls,
@@ -877,7 +893,8 @@ private func mappedUpdateEntries(context: AccountContext, nodeInteraction: ChatL
                             header: nil,
                             enabledContextActions: .auto,
                             hiddenOffset: threadInfo?.isHidden == true && !revealed,
-                            interaction: nodeInteraction
+                            interaction: nodeInteraction,
+                            nagramPeerRemark: peerEntry.nagramPeerRemark // MARK: NAGRAM
                     ), directionHint: entry.directionHint)
                     case let .peers(filter, isSelecting, _, _, filters, displayAutoremoveTimeout, displayPresence):
                         let itemPeer = peer.chatOrMonoforumMainPeer
@@ -961,20 +978,26 @@ private func mappedUpdateEntries(context: AccountContext, nodeInteraction: ChatL
                         }
                         
                         var isForum = false
+                        var isCommunity = false
                         if let peer = chatPeer, case let .channel(channel) = peer, channel.isForumOrMonoForum {
                             isForum = true
-                            if editing {
+                            // A forum can only be selected via one of its topics in pickers that forward
+                            // INTO a chat (isSelecting == false, e.g. forward/share). Pickers that merely
+                            // collect peer ids (isSelecting == true: privacy exceptions, folder include /
+                            // exclude, auto-delete, paid-message fees) need no topic, so the forum itself
+                            // stays selectable there.
+                            if editing && !isSelecting {
                                 enabled = false
                             }
                         } else if isIncludedCommunityContainer(chatPeer, filter: filter) {
-                            isForum = true
+                            isCommunity = true
                             if editing {
                                 enabled = false
                             }
                         }
                     
                         var selectable = editing
-                        if isForum {
+                        if (isForum && !isSelecting) || isCommunity {
                             selectable = false
                         }
                     
@@ -985,6 +1008,7 @@ private func mappedUpdateEntries(context: AccountContext, nodeInteraction: ChatL
                             context: context,
                             peerMode: .generalSearch(isSavedMessages: false),
                             peer: peerContent,
+                            nagramPeerRemark: peerEntry.nagramPeerRemark, // MARK: NAGRAM
                             status: status,
                             requiresPremiumForMessaging: peerEntry.requiresPremiumForMessaging,
                             enabled: enabled,
@@ -1000,7 +1024,7 @@ private func mappedUpdateEntries(context: AccountContext, nodeInteraction: ChatL
                                         nodeInteraction.peerSelected(chatPeer, nil, threadId, nil, false)
                                     }
                                 }
-                            }, disabledAction: (isForum && editing) && !peerEntry.requiresPremiumForMessaging ? nil : { _ in
+                            }, disabledAction: (((isForum && !isSelecting) || isCommunity) && editing) && !peerEntry.requiresPremiumForMessaging ? nil : { _ in
                                 if let chatPeer = chatPeer {
                                     nodeInteraction.disabledPeerSelected(chatPeer, threadId, peerEntry.requiresPremiumForMessaging ? .premiumRequired : .generic)
                                 }
@@ -1238,6 +1262,9 @@ public final class ChatListNode: ListViewImpl {
     }
     
     public var peerSelected: ((EnginePeer, Int64?, Bool, Bool, ChatListNodeEntryPromoInfo?) -> Void)?
+    /// The chat side list's "All Messages" row was tapped.
+    public var sideListAllThreadsSelected: (() -> Void)?
+    let isSideList: Bool
     public var disabledPeerSelected: ((EnginePeer, Int64?, ChatListDisabledPeerReason) -> Void)?
     public var additionalCategorySelected: ((Int) -> Void)?
     public var groupSelected: ((EngineChatList.Group) -> Void)?
@@ -1281,7 +1308,7 @@ public final class ChatListNode: ListViewImpl {
         if let chatListView = self.chatListView {
             return chatListView.filteredEntries.compactMap { item -> EnginePeer.Id? in
                 switch item.stableId {
-                case .Header, .Hole:
+                case .Header, .Hole, .SideListAllThreads:
                     return nil
                 case let .PeerId(value):
                     return EnginePeer.Id(value)
@@ -1343,6 +1370,57 @@ public final class ChatListNode: ListViewImpl {
         }
     }
     
+    // MARK: NAGRAM
+    private static func isTimePositionEntry(_ entry: ChatListNodeEntry) -> Bool {
+        switch entry {
+        case .PeerEntry:
+            return true
+        case let .GroupReferenceEntry(groupReferenceEntry):
+            return !groupReferenceEntry.hiddenByDefault || groupReferenceEntry.revealed
+        default:
+            return false
+        }
+    }
+    
+    private func isAtTimeSortedTop() -> Bool? {
+        guard case .chatList = self.mode else {
+            return nil
+        }
+        guard let chatListView = self.chatListView else {
+            return nil
+        }
+        if chatListView.originalList.hasLater {
+            return false
+        }
+        
+        let topEntryId = chatListView.filteredEntries.reversed().first(where: ChatListNode.isTimePositionEntry)?.stableId
+        guard let topEntryId else {
+            return true
+        }
+        guard let visibleRange = self.displayedItemRange.visibleRange else {
+            return nil
+        }
+        
+        let entryCount = chatListView.filteredEntries.count
+        guard visibleRange.firstIndex <= visibleRange.lastIndex else {
+            return nil
+        }
+        for i in visibleRange.firstIndex ... visibleRange.lastIndex {
+            if i < 0 || i >= entryCount {
+                continue
+            }
+            let entry = chatListView.filteredEntries[entryCount - i - 1]
+            if ChatListNode.isTimePositionEntry(entry) {
+                if i == visibleRange.firstIndex && !visibleRange.firstIndexFullyVisible {
+                    return false
+                }
+                return entry.stableId == topEntryId
+            }
+        }
+        
+        return nil
+    }
+    
     public var contentOffsetChanged: ((ListViewVisibleContentOffset) -> Void)?
     public private(set) var pinnedScrollFraction: CGFloat = 0.0
     public var pinnedHeaderDisplayFractionUpdated: ((ContainedViewLayoutTransition) -> Void)?
@@ -1357,8 +1435,23 @@ public final class ChatListNode: ListViewImpl {
     public var addedVisibleChatsWithPeerIds: (([EnginePeer.Id]) -> Void)?
     
     private let currentRemovingItemId = Atomic<ChatListNodeState.ItemId?>(value: nil)
+    private var currentRemovingItemIdGeneration = 0
     public func setCurrentRemovingItemId(_ itemId: ChatListNodeState.ItemId?) {
-        let _ = self.currentRemovingItemId.swap(itemId)
+        self.currentRemovingItemIdGeneration += 1
+        guard itemId == nil else {
+            let _ = self.currentRemovingItemId.swap(itemId)
+            return
+        }
+        // Callers clear this when their transaction completes, which reaches the main queue at about the same time as
+        // the view showing the change reaches viewProcessingQueue, in either order. Cleared first, the row's removal
+        // or insertion would not animate.
+        let generation = self.currentRemovingItemIdGeneration
+        Queue.mainQueue().after(0.5) { [weak self] in
+            guard let self, self.currentRemovingItemIdGeneration == generation else {
+                return
+            }
+            let _ = self.currentRemovingItemId.swap(nil)
+        }
     }
     
     private var hapticFeedback: HapticFeedback?
@@ -1391,10 +1484,9 @@ public final class ChatListNode: ListViewImpl {
         }
     }
     
-    public var startedScrollingAtUpperBound: Bool = false
+    public var navigationScrollHeightTopInset: CGFloat = ChatListNavigationBar.searchScrollHeight // MARK: NAGRAM
     
-    // MARK: Swiftgram
-    public var getNavigationController: (()-> NavigationController?)?
+    public var startedScrollingAtUpperBound: Bool = false
     
     private let autoSetReady: Bool
     
@@ -1402,10 +1494,10 @@ public final class ChatListNode: ListViewImpl {
     
     public var synchronousDrawingWhenNotAnimated: Bool = false
     
-    public init(getNavigationController: (() -> NavigationController?)? = nil, context: AccountContext, location: ChatListControllerLocation, chatListFilter: ChatListFilter? = nil, previewing: Bool, fillPreloadItems: Bool, mode: ChatListNodeMode, isPeerEnabled: ((EnginePeer) -> Bool)? = nil, theme: PresentationTheme, fontSize: PresentationFontSize, strings: PresentationStrings, dateTimeFormat: PresentationDateTimeFormat, nameSortOrder: PresentationPersonNameOrder, nameDisplayOrder: PresentationPersonNameOrder, animationCache: AnimationCache, animationRenderer: MultiAnimationRenderer, disableAnimations: Bool, isInlineMode: Bool, autoSetReady: Bool, isMainTab: Bool?) {
+    public init(context: AccountContext, location: ChatListControllerLocation, chatListFilter: ChatListFilter? = nil, previewing: Bool, fillPreloadItems: Bool, mode: ChatListNodeMode, isPeerEnabled: ((EnginePeer) -> Bool)? = nil, theme: PresentationTheme, fontSize: PresentationFontSize, strings: PresentationStrings, dateTimeFormat: PresentationDateTimeFormat, nameSortOrder: PresentationPersonNameOrder, nameDisplayOrder: PresentationPersonNameOrder, animationCache: AnimationCache, animationRenderer: MultiAnimationRenderer, disableAnimations: Bool, isInlineMode: Bool, isSideList: Bool = false, autoSetReady: Bool, isMainTab: Bool?) {
         self.context = context
-        self.getNavigationController = getNavigationController
         self.location = location
+        self.isSideList = isSideList
         self.chatListFilter = chatListFilter
         self.chatListFilterValue.set(.single(chatListFilter))
         self.fillPreloadItems = fillPreloadItems
@@ -1438,37 +1530,13 @@ public final class ChatListNode: ListViewImpl {
         
         self.verticalScrollIndicatorColor = theme.list.scrollIndicatorColor
         self.verticalScrollIndicatorFollowsOverscroll = true
+        self.verticalScrollIndicatorRespectsSideInsets = true
         
         self.keepMinimalScrollHeightWithTopInset = self.scrollHeightTopInset
         
         let nodeInteraction = ChatListNodeInteraction(context: context, animationCache: self.animationCache, animationRenderer: self.animationRenderer, activateSearch: { [weak self] in
             if let strongSelf = self, let activateSearch = strongSelf.activateSearch {
                 activateSearch()
-            }
-        }, openSGAnnouncement: { [weak self] announcementId, url, needAuth, permanent in
-            if let strongSelf = self {
-                if needAuth {
-                    let _ = (getSGSettingsURL(context: strongSelf.context, url: url)
-                             |> deliverOnMainQueue).start(next: { [weak self] url in
-                        guard let strongSelf = self else {
-                            return
-                        }
-                        strongSelf.context.sharedContext.openExternalUrl(context: strongSelf.context, urlContext: .generic, url: url, forceExternal: false, presentationData: strongSelf.context.sharedContext.currentPresentationData.with { $0 }, navigationController: strongSelf.getNavigationController?(), dismissInput: {})
-                    })
-                } else {
-                    Queue.mainQueue().async {
-                        strongSelf.context.sharedContext.openExternalUrl(context: strongSelf.context, urlContext: .generic, url: url, forceExternal: false, presentationData: strongSelf.context.sharedContext.currentPresentationData.with { $0 }, navigationController: strongSelf.getNavigationController?(), dismissInput: {})
-                    }
-                    
-                }
-                if !permanent {
-                    Queue.mainQueue().after(0.6) { [weak self] in
-                        if let strongSelf = self {
-                            dismissSGProvidedSuggestion(suggestionId: announcementId)
-                            postSGWebSettingsInteractivelly(context: strongSelf.context, data: ["skip_announcement_id": announcementId])
-                        }
-                    }
-                }
             }
         }, peerSelected: { [weak self] peer, _, threadId, promoInfo, _ in
             if let strongSelf = self, let peerSelected = strongSelf.peerSelected {
@@ -1617,6 +1685,11 @@ public final class ChatListNode: ListViewImpl {
                     } else {
                         location = .group(groupId._asGroup())
                     }
+                    // MARK: NAGRAM — 本地置顶的条目左滑「取消置顶」只改本地列表。
+                    if case .group(.root) = location, case let .peer(itemPeerId) = itemId, nagramIsLocallyPinnedChat(context: context, peerId: itemPeerId) {
+                        nagramRemoveLocalPinnedChat(context: context, peerId: itemPeerId)
+                        return
+                    }
                     let _ = (context.engine.peers.toggleItemPinned(location: location, itemId: itemId)
                     |> deliverOnMainQueue).startStandalone(next: { result in
                         if let strongSelf = self {
@@ -1624,6 +1697,11 @@ public final class ChatListNode: ListViewImpl {
                             case .done:
                                 break
                             case let .limitExceeded(count, _):
+                                // MARK: NAGRAM — 服务端置顶满额时改为本地置顶。
+                                if let toast = nagramLocalPinOnLimitExceeded(context: context, location: location, itemId: itemId) {
+                                    strongSelf.present?(toast)
+                                    return
+                                }
                                 if isPremium {
                                     if case .filter = location {
                                         let controller = PremiumLimitScreen(context: context, subject: .chatsPerFolder, count: Int32(count), action: {
@@ -1953,6 +2031,10 @@ public final class ChatListNode: ListViewImpl {
             context.sharedContext.openExternalUrl(context: self.context, urlContext: .generic, url: url, forceExternal: false, presentationData: presentationData, navigationController: self.context.sharedContext.mainWindow?.viewController as? NavigationController, dismissInput: {})
         })
         nodeInteraction.isInlineMode = isInlineMode
+        nodeInteraction.isSideListMode = isSideList
+        nodeInteraction.openSideListAllThreads = { [weak self] in
+            self?.sideListAllThreadsSelected?()
+        }
         
         let viewProcessingQueue = self.viewProcessingQueue
         
@@ -1963,12 +2045,22 @@ public final class ChatListNode: ListViewImpl {
             shouldLoadCanMessagePeer = false
         }
         
-        let chatListViewUpdate = self.chatListLocation.get()
+        var chatListViewUpdate = self.chatListLocation.get()
         |> distinctUntilChanged
         |> mapToSignal { listLocation -> Signal<(ChatListNodeViewUpdate, ChatListFilter?), NoError> in
             return chatListViewForLocation(chatListLocation: location, location: listLocation, account: context.account, shouldLoadCanMessagePeer: shouldLoadCanMessagePeer)
             |> map { update in
                 return (update, listLocation.filter)
+            }
+        }
+        chatListViewUpdate = combineLatest(queue: .mainQueue(), chatListViewUpdate, nagramRegexFiltersSignal(), nagramBoolSignal("nagram.hideSavedAndArchivedMessagesInList", defaultValue: false)) // MARK: NAGRAM — 预览相关设置变化时重算对话列表。
+        |> map { update, _, _ in
+            return update
+        }
+        |> mapToSignal { update, filter -> Signal<(ChatListNodeViewUpdate, ChatListFilter?), NoError> in
+            return nagramChatListNodeViewUpdateWithPreviousUnhiddenMessages(account: context.account, update: update)
+            |> map { updatedView in
+                return (updatedView, filter)
             }
         }
         
@@ -2036,7 +2128,7 @@ public final class ChatListNode: ListViewImpl {
         
         let storageInfo: Signal<Double?, NoError>
         if !"".isEmpty, case .chatList(groupId: .root) = location, chatListFilter == nil {
-            let totalSizeSignal = combineLatest(context.account.postbox.mediaBox.storageBox.totalSize(), context.account.postbox.mediaBox.cacheStorageBox.totalSize())
+            let totalSizeSignal = combineLatest(context.engine.resources.storageTotalSize(), context.engine.resources.cacheStorageTotalSize())
             |> map { a, b -> Int64 in
                 return a + b
             }
@@ -2208,33 +2300,64 @@ public final class ChatListNode: ListViewImpl {
         
         let previousAccountIsPremium = Atomic<Bool?>(value: nil)
         
-        let accountIsPremium = context.engine.data.subscribe(
-            TelegramEngine.EngineData.Item.Peer.Peer(id: context.account.peerId)
+        let isSideList = self.isSideList
+        // The chat side list's "All Messages" row stands for the parent: Saved Messages or a channel's direct messages.
+        let sideListParentPeer: Signal<EngineRenderedPeer?, NoError>
+        if isSideList, case let .savedMessagesChats(parentPeerId) = location {
+            // Rendered, so a channel's direct messages carry the channel for the row's avatar.
+            sideListParentPeer = context.engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.RenderedPeer(id: parentPeerId))
+        } else {
+            sideListParentPeer = .single(nil)
+        }
+        let accountIsPremium = combineLatest(
+            context.engine.data.subscribe(
+                TelegramEngine.EngineData.Item.Peer.Peer(id: context.account.peerId)
+            ),
+            sideListParentPeer
         )
-        |> map { peer -> Bool in
-            return peer?.isPremium ?? false
+        |> map { accountPeer, parentPeer -> ChatListNodeAccountPeerState in
+            return ChatListNodeAccountPeerState(isPremium: accountPeer?.isPremium ?? false, parentPeer: parentPeer)
         }
         |> distinctUntilChanged
         
+        let archiveGroupItem: Signal<EngineChatList.GroupItem?, NoError>
+        if case .chatList(.root) = location, case .chatList = mode {
+            archiveGroupItem = context.engine.messages.chatList(group: .root, count: 1)
+            |> map { chatList -> EngineChatList.GroupItem? in
+                return chatList.groupItems.first(where: { $0.id == .archive })
+            }
+            |> distinctUntilChanged
+        } else {
+            archiveGroupItem = .single(nil)
+        }
+        let archiveDisplayState = combineLatest(displayArchiveIntro, archiveGroupItem, nagramBoolSignal("nagram.showArchiveInFolders", defaultValue: false)) // MARK: NAGRAM
+        
         let chatListNodeViewTransition = combineLatest(queue: viewProcessingQueue,
             hideArchivedFolderByDefault,
-            displayArchiveIntro,
+            archiveDisplayState,
             storageInfo,
             savedMessagesPeer,
             chatListViewUpdate,
             self.statePromise.get(),
             contacts,
             chatListFilters,
-            accountIsPremium
+            accountIsPremium,
+            nagramPeerRemarksSignal(accountPeerId: accountPeerId.toInt64()) // MARK: NAGRAM
         )
-        |> mapToQueue { (hideArchivedFolderByDefault, displayArchiveIntro, storageInfo, savedMessagesPeer, updateAndFilter, state, contacts, chatListFilters, accountIsPremium) -> Signal<ChatListNodeListViewTransition, NoError> in
+        |> mapToQueue { (hideArchivedFolderByDefault, archiveDisplayState, storageInfo, savedMessagesPeer, updateAndFilter, state, contacts, chatListFilters, accountIsPremiumAndPeer: ChatListNodeAccountPeerState, peerRemarks: [Int64: String]) -> Signal<ChatListNodeListViewTransition, NoError> in
             let (update, filter) = updateAndFilter
+            let (displayArchiveIntro, archiveGroupItem, showArchiveInFolders) = archiveDisplayState
+            let accountIsPremium = accountIsPremiumAndPeer.isPremium
             
             let previousHideArchivedFolderByDefaultValue = previousHideArchivedFolderByDefault.swap(hideArchivedFolderByDefault)
             
             let innerIsMainTab = location == .chatList(groupId: .root) && chatListFilter == nil
             
-            let (rawEntries, isLoading) = chatListNodeEntriesForView(view: update.list, state: state, savedMessagesPeer: savedMessagesPeer, foundPeers: state.foundPeers, hideArchivedFolderByDefault: hideArchivedFolderByDefault, displayArchiveIntro: displayArchiveIntro, mode: mode, chatListLocation: location, contacts: contacts, accountPeerId: accountPeerId, isMainTab: innerIsMainTab)
+            var (rawEntries, isLoading) = chatListNodeEntriesForView(view: update.list, state: state, savedMessagesPeer: savedMessagesPeer, foundPeers: state.foundPeers, hideArchivedFolderByDefault: hideArchivedFolderByDefault, displayArchiveIntro: displayArchiveIntro, archiveGroupItem: archiveGroupItem, mode: mode, chatListLocation: location, contacts: contacts, accountPeerId: accountPeerId, isMainTab: innerIsMainTab, showArchiveInFolders: showArchiveInFolders, peerRemarks: peerRemarks) // MARK: NAGRAM
+            if isSideList, case .savedMessagesChats = location, let parentPeer = accountIsPremiumAndPeer.parentPeer, let allThreadsEntry = chatListSideListAllThreadsEntry(entries: rawEntries, parentPeer: parentPeer) {
+                rawEntries.append(allThreadsEntry)
+                rawEntries.sort()
+            }
             var isEmpty = true
             var entries = rawEntries.filter { entry in
                 switch entry {
@@ -2699,7 +2822,7 @@ public final class ChatListNode: ListViewImpl {
                 forceAllUpdated = true
             }
             let presentationData = state.presentationData
-            
+
             return preparedChatListNodeViewTransition(from: previousView, to: processedView, reason: reason, previewing: previewing, disableAnimations: disableAnimations, scrollPosition: updatedScrollPosition, searchMode: searchMode, forceAllUpdated: forceAllUpdated)
             |> map({ mappedChatListNodeViewListTransition(context: context, nodeInteraction: nodeInteraction, location: location, isPremium: accountIsPremium, filterData: filterData, chatListFilters: chatListFilters, mode: mode, isPeerEnabled: isPeerEnabled, presentationData: presentationData, transition: $0) })
             |> runOn(prepareOnMainQueue ? Queue.mainQueue() : viewProcessingQueue)
@@ -2759,6 +2882,9 @@ public final class ChatListNode: ListViewImpl {
                         }
                     }
                 }
+                if strongSelf.currentState.hiddenItemShouldBeTemporaryRevealed, let isUncovered = strongSelf.temporaryHiddenItemIsUncovered() { // MARK: NAGRAM
+                    isHiddenItemVisible = isUncovered
+                }
                 if !isHiddenItemVisible && strongSelf.currentState.hiddenItemShouldBeTemporaryRevealed {
                     strongSelf.updateState { state in
                         var state = state
@@ -2769,6 +2895,13 @@ public final class ChatListNode: ListViewImpl {
                 if !refreshStoryPeerIds.isEmpty {
                     strongSelf.context.account.viewTracker.refreshStoryStatsForPeerIds(peerIds: refreshStoryPeerIds)
                 }
+            }
+        }
+        
+        // MARK: NAGRAM — 预览消息被 hide 规则清空的条目按普通消息处理，不要沿用空会话的 activateInput。
+        nodeInteraction.nagramPeerSelectedWithoutActivatingInput = { [weak self] peer, threadId, promoInfo in
+            if let strongSelf = self, let peerSelected = strongSelf.peerSelected {
+                peerSelected(peer, threadId, true, false, promoInfo)
             }
         }
         
@@ -2788,10 +2921,18 @@ public final class ChatListNode: ListViewImpl {
         let engine = context.engine
         let previousPeerCache = Atomic<[EnginePeer.Id: EnginePeer]>(value: [:])
         let previousActivities = Atomic<ChatListNodePeerInputActivities?>(value: nil)
-        self.activityStatusesDisposable = (context.account.allPeerInputActivities()
-        |> mapToSignal { activitiesByPeerId -> Signal<[ChatListNodePeerInputActivities.ItemId: [(EnginePeer, PeerInputActivity)]], NoError> in
+        // MARK: NAGRAM — 私聊 activity 隐藏设置需即时刷新聊天列表状态。
+        self.activityStatusesDisposable = (combineLatest(
+            context.account.allPeerInputActivities(),
+            nagramBoolSignal("nagram.hidePrivateChatActivities", defaultValue: false)
+        )
+        |> mapToSignal { activitiesByPeerId, hidePrivateChatActivities -> Signal<[ChatListNodePeerInputActivities.ItemId: [(EnginePeer, PeerInputActivity)]], NoError> in
             var activitiesByPeerId = activitiesByPeerId
             for key in activitiesByPeerId.keys {
+                if hidePrivateChatActivities && (key.peerId.namespace == Namespaces.Peer.CloudUser || key.peerId.namespace == Namespaces.Peer.SecretChat) {
+                    activitiesByPeerId[key] = nil
+                    continue
+                }
                 activitiesByPeerId[key]?.removeAll(where: { _, activity in
                     switch activity {
                     case .interactingWithEmoji:
@@ -2974,6 +3115,24 @@ public final class ChatListNode: ListViewImpl {
                     }
                 default:
                     break
+                }
+                
+                // MARK: NAGRAM — 本地置顶只在本地列表内调整顺序，从不发送给服务器。
+                if case let .index(index) = fromEntry.sortIndex, case let .chatList(chatListIndex) = index, chatListIndex.isNagramLocalPin {
+                    guard case let .PeerEntry(toPeerEntry) = toEntry, case let .chatList(toChatListIndex) = toPeerEntry.index, toChatListIndex.isNagramLocalPin else {
+                        return .single(false)
+                    }
+                    let accountPeerId = strongSelf.context.account.peerId.toInt64()
+                    let movedPeerId = chatListIndex.messageIndex.id.peerId.toInt64()
+                    let referencePeerId = toChatListIndex.messageIndex.id.peerId.toInt64()
+                    var localIds = NagramSettings.shared.localPinnedChatIds(accountPeerId: accountPeerId).filter { $0 != movedPeerId }
+                    if let referenceIndex = localIds.firstIndex(of: referencePeerId) {
+                        localIds.insert(movedPeerId, at: fromIndex < toIndex ? referenceIndex + 1 : referenceIndex)
+                    } else {
+                        localIds.append(movedPeerId)
+                    }
+                    NagramSettings.shared.setLocalPinnedChatIds(localIds, accountPeerId: accountPeerId)
+                    return .single(true)
                 }
                 
                 if case let .index(index) = fromEntry.sortIndex, case let .chatList(chatListIndex) = index, let _ = chatListIndex.pinningIndex {
@@ -3171,7 +3330,7 @@ public final class ChatListNode: ListViewImpl {
             let atTop: Bool
             switch offset {
             case .none, .unknown:
-                atTop = false
+                atTop = strongSelf.isAtTimeSortedTop() ?? strongSelf.scrolledAtTopValue // MARK: NAGRAM
             case let .known(value):
                 atTop = value <= -strongSelf.tempTopInset
             }
@@ -3199,6 +3358,14 @@ public final class ChatListNode: ListViewImpl {
             }
             
             strongSelf.contentOffsetChanged?(offset)
+            if strongSelf.currentState.hiddenItemShouldBeTemporaryRevealed && strongSelf.temporaryHiddenItemIsUncovered() == false { // MARK: NAGRAM
+                strongSelf.updateState { state in
+                    var state = state
+                    state.hiddenItemShouldBeTemporaryRevealed = false
+                    return state
+                }
+            }
+            
             strongSelf.pinnedScrollFraction = pinnedScrollFraction
             strongSelf.pinnedHeaderDisplayFractionUpdated?(transition)
         }
@@ -3241,6 +3408,45 @@ public final class ChatListNode: ListViewImpl {
         }
     }
     
+    private func restingTopContentOffsetForKeepingNewChatsVisible(transition: ChatListNodeListViewTransition) -> CGFloat? { // MARK: NAGRAM
+        guard NagramSettings.shared.keepNewChatsVisibleAtTop, case .chatList = self.mode else {
+            return nil
+        }
+        if transition.insertItems.isEmpty || self.isTracking || self.isDragging || self.isDeceleratingAfterTracking {
+            return nil
+        }
+        guard case let .known(offset) = self.visibleContentOffset(), offset > CGFloat.ulpOfOne, offset <= self.navigationScrollHeightTopInset + 1.0 else {
+            return nil
+        }
+        return offset
+    }
+    
+    private func temporaryHiddenItemIsUncovered() -> Bool? { // MARK: NAGRAM
+        let topInset = self.visibleTopInset ?? self.insets.top
+        var hasHiddenItem = false
+        var hasUncoveredHiddenItem = false
+        self.forEachVisibleItemNode { itemNode in
+            guard let itemNode = itemNode as? ChatListItemNode, let item = itemNode.item else {
+                return
+            }
+            let isHiddenItem: Bool
+            if case let .peer(peerData) = item.content, peerData.threadInfo?.isHidden == true {
+                isHiddenItem = true
+            } else if case let .groupReference(groupReference) = item.content, groupReference.hiddenByDefault {
+                isHiddenItem = true
+            } else {
+                isHiddenItem = false
+            }
+            if isHiddenItem {
+                hasHiddenItem = true
+                if itemNode.frame.maxY > topInset + UIScreenPixel {
+                    hasUncoveredHiddenItem = true
+                }
+            }
+        }
+        return hasHiddenItem ? hasUncoveredHiddenItem : nil
+    }
+    
     func hasItemsToBeRevealed() -> Bool {
         if self.currentState.hiddenItemShouldBeTemporaryRevealed {
             return false
@@ -3264,8 +3470,10 @@ public final class ChatListNode: ListViewImpl {
         return isHiddenItemVisible
     }
     
-    func revealScrollHiddenItem() {
+    @discardableResult
+    func revealScrollHiddenItem() -> EngineChatList.Group? {
         var isHiddenItemVisible = false
+        var revealedGroupId: EngineChatList.Group?
         self.forEachItemNode({ itemNode in
             if let itemNode = itemNode as? ChatListItemNode, let item = itemNode.item {
                 if case let .peer(peerData) = item.content, let threadInfo = peerData.threadInfo {
@@ -3276,6 +3484,7 @@ public final class ChatListNode: ListViewImpl {
                 if case let .groupReference(groupReference) = item.content {
                     if groupReference.hiddenByDefault {
                         isHiddenItemVisible = true
+                        revealedGroupId = groupReference.groupId
                     }
                 }
             }
@@ -3290,7 +3499,9 @@ public final class ChatListNode: ListViewImpl {
                 state.hiddenItemShouldBeTemporaryRevealed = true
                 return state
             }
+            return revealedGroupId
         }
+        return nil
     }
     
     private func pollFilterUpdates() {
@@ -3433,7 +3644,12 @@ public final class ChatListNode: ListViewImpl {
                                     continue
                                 }
                                 switch transition.chatListView.filteredEntries[entryCount - 1 - i] {
-                                case .PeerEntry, .GroupReferenceEntry:
+                                case let .PeerEntry(peerEntry):
+                                    // The side list's "All Messages" row sorts above everything without being pinned.
+                                    if peerEntry.isSideListAllThreadsItem {
+                                        continue
+                                    }
+                                case .GroupReferenceEntry:
                                     break
                                 default:
                                     continue
@@ -3622,6 +3838,11 @@ public final class ChatListNode: ListViewImpl {
                 }
                 scrollToItem = ListViewScrollToItem(index: 0, position: .top(offset), animated: false, curve: .Default(duration: 0.0), directionHint: .Up)
             }
+            // MARK: NAGRAM — A row inserted above a first row that sits under the top inset (the search
+            // bar is collapsed) goes above it, out of sight. Pin the first position where it is instead.
+            if scrollToItem == nil, let offset = self.restingTopContentOffsetForKeepingNewChatsVisible(transition: transition) {
+                scrollToItem = ListViewScrollToItem(index: 0, position: .top(-offset), animated: false, curve: .Default(duration: 0.0), directionHint: .Up)
+            }
             
             let updatedOpaqueState: Any? = ChatListOpaqueTransactionState(chatListView: transition.chatListView)
             self.transaction(deleteIndices: transition.deleteItems, insertIndicesAndItems: transition.insertItems, updateIndicesAndItems: transition.updateItems, options: options, scrollToItem: scrollToItem, stationaryItemRange: transition.stationaryItemRange, updateOpaqueState: updatedOpaqueState, completion: completion)
@@ -3629,14 +3850,10 @@ public final class ChatListNode: ListViewImpl {
     }
     
     var isNavigationHidden: Bool {
-        switch self.visibleContentOffset() {
-        case let .known(value) where abs(value) < self.scrollHeightTopInset - 1.0:
+        if self.navigationScrollHeightTopInset <= 1.0 { // MARK: NAGRAM
             return false
-        case .none:
-            return false
-        default:
-            return true
         }
+        return ChatListNavigationOffset.isNavigationHidden(self.visibleContentOffset(), collapsedOffset: self.navigationScrollHeightTopInset) // MARK: NAGRAM
     }
     
     var isNavigationInAFinalState: Bool {
@@ -3660,21 +3877,12 @@ public final class ChatListNode: ListViewImpl {
     }
     
     func adjustScrollOffsetForNavigation(isNavigationHidden: Bool) {
-        if self.isNavigationHidden == isNavigationHidden {
+        // MARK: NAGRAM — no header to collapse when the search bar is hidden.
+        if self.navigationScrollHeightTopInset <= 1.0 {
             return
         }
-        var scrollToItem: ListViewScrollToItem?
-        switch self.visibleContentOffset() {
-        case let .known(value) where abs(value) < self.scrollHeightTopInset - 1.0:
-            if isNavigationHidden {
-                scrollToItem = ListViewScrollToItem(index: 0, position: .top(-self.scrollHeightTopInset), animated: false, curve: .Default(duration: 0.0), directionHint: .Up)
-            }
-        default:
-            if !isNavigationHidden {
-                scrollToItem = ListViewScrollToItem(index: 0, position: .top(0.0), animated: false, curve: .Default(duration: 0.0), directionHint: .Up)
-            }
-        }
-        if let scrollToItem = scrollToItem {
+        if let offset = ChatListNavigationOffset.offsetMatching(isNavigationHidden: isNavigationHidden, from: self.visibleContentOffset(), collapsedOffset: self.navigationScrollHeightTopInset) {
+            let scrollToItem = ListViewScrollToItem(index: 0, position: .top(-offset), animated: false, curve: .Default(duration: 0.0), directionHint: .Up)
             self.transaction(deleteIndices: [], insertIndicesAndItems: [], updateIndicesAndItems: [], options: [.Synchronous], scrollToItem: scrollToItem, updateSizeAndInsets: nil, stationaryItemRange: nil, updateOpaqueState: nil, completion: { _ in })
         }
     }
@@ -4225,8 +4433,8 @@ private func statusStringForPeerType(accountPeerId: EnginePeer.Id, strings: Pres
     
     if let chatListFilters = chatListFilters {
         let result = NSMutableAttributedString(string: "")
-        for case let .filter(_, title, _, data) in chatListFilters {
-            let predicate = chatListFilterPredicate(filter: data, accountPeerId: accountPeerId)
+        for case let .filter(id, title, _, data) in chatListFilters {
+            let predicate = chatListFilterPredicate(filter: data, accountPeerId: accountPeerId, includeRecentPeerIds: nagramChatListFilterRecentPeerIds(accountPeerId: accountPeerId, filterId: id))
             if predicate.includes(peer: peer._asPeer(), groupId: .root, isRemovedFromTotalUnreadCount: isMuted, isUnread: isUnread, isContact: isContact, messageTagSummaryResult: hasUnseenMentions) {
                 if result.length != 0 {
                     result.append(NSAttributedString(string: ", "))
@@ -4356,7 +4564,7 @@ func chatListItemTags(location: ChatListControllerLocation, accountPeerId: Engin
     var result: [ChatListItemContent.Tag] = []
     for case let .filter(id, title, _, data) in chatListFilters {
         if data.color != nil {
-            let predicate = chatListFilterPredicate(filter: data, accountPeerId: accountPeerId)
+            let predicate = chatListFilterPredicate(filter: data, accountPeerId: accountPeerId, includeRecentPeerIds: nagramChatListFilterRecentPeerIds(accountPeerId: accountPeerId, filterId: id))
             if predicate.pinnedPeerIds.contains(peer.id) || predicate.includes(peer: peer._asPeer(), groupId: .root, isRemovedFromTotalUnreadCount: isMuted, isUnread: isUnread, isContact: isContact, messageTagSummaryResult: hasUnseenMentions) {
                 result.append(ChatListItemContent.Tag(
                     id: id,
@@ -4367,4 +4575,14 @@ func chatListItemTags(location: ChatListControllerLocation, accountPeerId: Engin
         }
     }
     return result
+}
+
+/// The account's premium for the rows, and the chat side list's parent peer for its "All Messages" row.
+private struct ChatListNodeAccountPeerState: Equatable {
+    var isPremium: Bool
+    var parentPeer: EngineRenderedPeer?
+
+    static func ==(lhs: ChatListNodeAccountPeerState, rhs: ChatListNodeAccountPeerState) -> Bool {
+        return lhs.isPremium == rhs.isPremium && (lhs.parentPeer == nil) == (rhs.parentPeer == nil) && lhs.parentPeer?.chatOrMonoforumMainPeer?.id == rhs.parentPeer?.chatOrMonoforumMainPeer?.id
+    }
 }

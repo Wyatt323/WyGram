@@ -1,4 +1,3 @@
-import SGStrings
 import Foundation
 import UIKit
 import Display
@@ -16,6 +15,8 @@ import UrlHandling
 import AccountUtils
 import PremiumUI
 import StorageUsageScreen
+import TelegramStringFormatting
+import WalletContext
 
 private struct LogoutOptionsItemArguments {
     let addAccount: () -> Void
@@ -134,58 +135,47 @@ public func logoutOptionsController(context: AccountContext, navigationControlle
     var dismissImpl: (() -> Void)?
     
     let supportPeerDisposable = MetaDisposable()
+    let logoutConfirmationDisposable = MetaDisposable()
     
     let arguments = LogoutOptionsItemArguments(addAccount: {
         let _ = (activeAccountsAndPeers(context: context)
         |> take(1)
         |> deliverOnMainQueue
         ).start(next: { accountAndPeer, accountsAndPeers in
-            var maximumAvailableAccounts: Int = maximumSwiftgramNumberOfAccounts
+            // MARK: NAGRAM
+            var maximumAvailableAccounts = maximumNumberOfAccounts
             if accountAndPeer?.1.isPremium == true && !context.account.testingEnvironment {
-                maximumAvailableAccounts = maximumSwiftgramNumberOfAccounts
+                maximumAvailableAccounts = maximumPremiumNumberOfAccounts
             }
             var count: Int = 1
             for (accountContext, peer, _) in accountsAndPeers {
                 if !accountContext.account.testingEnvironment {
                     if peer.isPremium {
-                        maximumAvailableAccounts = maximumSwiftgramNumberOfAccounts
+                        maximumAvailableAccounts = maximumPremiumNumberOfAccounts
                     }
                     count += 1
                 }
             }
             
             if count >= maximumAvailableAccounts {
-                var replaceImpl: ((ViewController) -> Void)?
-                let controller = PremiumLimitScreen(context: context, subject: .accounts, count: Int32(count), action: {
-                    let controller = PremiumIntroScreen(context: context, source: .accounts)
-                    replaceImpl?(controller)
-                    return true
-                })
-                replaceImpl = { [weak controller] c in
-                    controller?.replace(with: c)
-                }
-                pushControllerImpl?(controller)
+                // MARK: NAGRAM — Both account limits are 10, so Premium cannot raise this limit.
+                let presentationData = context.sharedContext.currentPresentationData.with { $0 }
+                presentControllerImpl?(textAlertController(context: context, title: nil, text: presentationData.strings.Premium_MaxAccountsFinalText("\(maximumAvailableAccounts)").string, actions: [
+                    TextAlertAction(type: .defaultAction, title: presentationData.strings.Common_OK, action: {})
+                ], parseMarkdown: true), nil)
             } else {
-                if count + 1 > maximumSafeNumberOfAccounts {
-                    let presentationData = context.sharedContext.currentPresentationData.with { $0 }
-                    let alertController = textAlertController(context: context, title: presentationData.strings.ChatList_DeleteSavedMessagesConfirmationTitle, text: i18n("Auth.AccountBackupReminder", presentationData.strings.baseLanguageCode), actions: [
-                        TextAlertAction(type: .defaultAction, title: presentationData.strings.Common_OK, action: {
-                            context.sharedContext.beginNewAuth(testingEnvironment: context.account.testingEnvironment)
-                        })
-                    ], dismissOnOutsideTap: false)
-                    presentControllerImpl?(alertController, nil)
-                } else {
-                    context.sharedContext.beginNewAuth(testingEnvironment: context.account.testingEnvironment)
-                }
+                context.sharedContext.beginNewAuth(testingEnvironment: context.account.testingEnvironment)
                 
                 dismissImpl?()
             }
         })
     }, setPasscode: {
-        let _ = passcodeOptionsAccessController(context: context, pushController: { controller in
+        let _ = passcodeOptionsAccessController(context: context, replaceController: { controller in
             replaceTopControllerImpl?(controller)
-        }, completion: { _ in
-            replaceTopControllerImpl?(passcodeOptionsController(context: context))
+        }, authorizationCompleted: { result in
+            guard case let .success(session) = result else { return }
+            guard let replaceTopControllerImpl else { session.invalidate(); return }
+            replaceTopControllerImpl(passcodeOptionsController(context: context, settingsSession: session))
         }).start(next: { controller in
             if let controller = controller {
                 pushControllerImpl?(controller)
@@ -267,15 +257,19 @@ public func logoutOptionsController(context: AccountContext, navigationControlle
         ]), nil)
     }, logout: {
         let presentationData = context.sharedContext.currentPresentationData.with { $0 }
-        let alertController = textAlertController(context: context, title: presentationData.strings.Settings_LogoutConfirmationTitle, text: presentationData.strings.Settings_LogoutConfirmationText, actions: [
-            TextAlertAction(type: .genericAction, title: presentationData.strings.Common_Cancel, action: {
-            }),
-            TextAlertAction(type: .defaultAction, title: presentationData.strings.Common_OK, action: {
-                let _ = logoutFromAccount(id: context.account.id, accountManager: context.sharedContext.accountManager, alreadyLoggedOutRemotely: false).start()
-                dismissImpl?()
-            })
-        ])
-        presentControllerImpl?(alertController, nil)
+        logoutConfirmationDisposable.set(nil)
+        logoutConfirmationDisposable.set((logoutConfirmationText(context: context, presentationData: presentationData)
+        |> deliverOnMainQueue).start(next: { text in
+            let alertController = textAlertController(context: context, title: presentationData.strings.Settings_LogoutConfirmationTitle, text: text, actions: [
+                TextAlertAction(type: .genericAction, title: presentationData.strings.Common_Cancel, action: {
+                }),
+                TextAlertAction(type: .defaultAction, title: presentationData.strings.Common_OK, action: {
+                    let _ = logoutFromAccount(id: context.account.id, accountManager: context.sharedContext.accountManager, alreadyLoggedOutRemotely: false).start()
+                    dismissImpl?()
+                })
+            ], parseMarkdown: true)
+            presentControllerImpl?(alertController, nil)
+        }))
     })
         
     let signal = combineLatest(queue: .mainQueue(),
@@ -285,7 +279,7 @@ public func logoutOptionsController(context: AccountContext, navigationControlle
     |> map { presentationData, accessChallengeData -> (ItemListControllerState, (ItemListNodeState, Any)) in
         var hasPasscode = false
         switch accessChallengeData.data {
-            case .numericalPassword, .plaintextPassword:
+            case .numericalPassword, .plaintextPassword, .secured:
                 hasPasscode = true
             default:
                 break
@@ -296,9 +290,15 @@ public func logoutOptionsController(context: AccountContext, navigationControlle
         
         return (controllerState, (listState, arguments))
     }
+    |> afterDisposed {
+        logoutConfirmationDisposable.dispose()
+    }
     
     let controller = ItemListController(context: context, state: signal, tabBarItem: nil)
     controller.navigationPresentation = .modal
+    controller.didDisappear = { _ in
+        logoutConfirmationDisposable.set(nil)
+    }
     pushControllerImpl = { [weak navigationController] value in
         navigationController?.pushViewController(value, animated: false)
     }
@@ -315,3 +315,22 @@ public func logoutOptionsController(context: AccountContext, navigationControlle
     return controller
 }
 
+public func logoutConfirmationText(context: AccountContext, presentationData: PresentationData) -> Signal<String, NoError> {
+    guard WalletConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 }).isAvailable,
+          let walletContext = context.walletContext else {
+        return .single(presentationData.strings.Settings_LogoutConfirmationText)
+    }
+    return walletContext.logoutWarningBalance()
+    |> map { balance in
+        guard let balance else {
+            return presentationData.strings.Settings_LogoutConfirmationText
+        }
+        let amount = formatTonAmountText(
+            balance,
+            dateTimeFormat: presentationData.dateTimeFormat,
+            maxDecimalPositions: 1,
+            formatString: presentationData.strings.Currency_Grams
+        )
+        return presentationData.strings.Settings_LogoutConfirmationTextWithWallets(amount).string
+    }
+}

@@ -40,6 +40,7 @@ import CoreLocation
 import Geocoding
 import ItemListUI
 import MultilineTextComponent
+import NagramSensitiveMedia // MARK: NAGRAM
 import LocationUI
 import TabSelectorComponent
 import LanguageSelectionScreen
@@ -518,6 +519,11 @@ private final class DurationLayer: SimpleLayer {
 }
 
 private final class ItemLayer: CALayer, SparseItemGridLayer {
+    // MARK: NAGRAM
+    let sensitiveMedia = NagramSensitiveMediaLayerBinding()
+    var sensitiveMediaWidth: Int = 0
+    weak var sensitiveMediaContext: AccountContext?
+
     struct Params: Equatable {
         let size: CGSize
         let viewCount: Int32?
@@ -594,8 +600,12 @@ private final class ItemLayer: CALayer, SparseItemGridLayer {
         return nullAction
     }
 
-    func bind(item: VisualMediaItem) {
+    // MARK: NAGRAM
+    func bind(item: VisualMediaItem, context: AccountContext, imageWidth: Int) {
+        self.sensitiveMediaWidth = imageWidth
         self.item = item
+        self.sensitiveMediaContext = context
+        self.sensitiveMedia.update(context: context, peerId: nil, surface: .story, media: item.story.media, host: self, display: .grid(width: imageWidth, prefersVideoCover: false))
     }
 
     func updateDuration(size: CGSize, viewCount: Int32?, duration: Int32?, topRightIcon: ItemTopRightIcon?, author: EnginePeer?, isMin: Bool, minFactor: CGFloat, directMediaImageCache: DirectMediaImageCache, synchronous: SparseItemGrid.Synchronous) {
@@ -808,6 +818,7 @@ private final class ItemLayer: CALayer, SparseItemGridLayer {
     }
 
     func unbind() {
+        self.sensitiveMedia.reset() // MARK: NAGRAM
         self.item = nil
     }
 
@@ -816,6 +827,7 @@ private final class ItemLayer: CALayer, SparseItemGridLayer {
     }
 
     func update(size: CGSize, insets: UIEdgeInsets, displayItem: SparseItemGridDisplayItem, binding: SparseItemGridBinding, item: SparseItemGrid.Item?) {
+        self.sensitiveMedia.layout(in: CGRect(origin: .zero, size: size)) // MARK: NAGRAM
         if let viewCountLayer = self.viewCountLayer {
             viewCountLayer.frame = CGRect(origin: CGPoint(x: 7.0, y: size.height - 4.0), size: CGSize())
         }
@@ -853,6 +865,7 @@ private final class ItemLayer: CALayer, SparseItemGridLayer {
             if previousItem.story.media.id != item.story.media.id {
                 binding.bindLayers(items: [item], layers: [displayItem], size: size, insets: insets, synchronous: .none)
             } else {
+                self.bind(item: item, context: binding.context, imageWidth: self.sensitiveMediaWidth) // MARK: NAGRAM
                 if let layer = displayItem.layer as? ItemLayer {
                     var selectedMedia: EngineRawMedia?
                     if let image = item.story.media._asMedia() as? TelegramMediaImage {
@@ -871,6 +884,7 @@ private final class ItemLayer: CALayer, SparseItemGridLayer {
 }
 
 private final class ItemTransitionView: UIView {
+    private let sensitiveMedia = NagramSensitiveMediaLayerBinding() // MARK: NAGRAM
     private weak var itemLayer: CALayer?
     private var copyDurationLayer: SimpleLayer?
     private var copyViewCountLayer: SimpleLayer?
@@ -905,6 +919,10 @@ private final class ItemTransitionView: UIView {
             var topRightShadowLayer: CALayer?
             var topLeftShadowLayer: CALayer?
             if let itemLayer = itemLayer as? ItemLayer {
+                // MARK: NAGRAM — Extracted menu previews and dismissal transitions copy raw grid contents.
+                if let context = itemLayer.sensitiveMediaContext, let item = itemLayer.item {
+                    self.sensitiveMedia.update(context: context, peerId: nil, surface: .story, media: item.story.media, host: self.layer, display: .grid(width: itemLayer.sensitiveMediaWidth, prefersVideoCover: false))
+                }
                 viewCountLayer = itemLayer.viewCountLayer
                 durationLayer = itemLayer.durationLayer
                 privacyTypeLayer = itemLayer.privacyTypeLayer
@@ -1020,6 +1038,7 @@ private final class ItemTransitionView: UIView {
     
     func update(state: StoryContainerScreen.TransitionState, transition: ComponentTransition) {
         let size = state.sourceSize.interpolate(to: state.destinationSize, amount: state.progress)
+        self.sensitiveMedia.layout(in: CGRect(origin: .zero, size: size)) // MARK: NAGRAM
         
         if let copyDurationLayer = self.copyDurationLayer, let durationLayerBottomLeftPosition = self.durationLayerBottomLeftPosition {
             transition.setFrame(layer: copyDurationLayer, frame: CGRect(origin: CGPoint(x: size.width - durationLayerBottomLeftPosition.x - copyDurationLayer.bounds.width, y: size.height - durationLayerBottomLeftPosition.y - copyDurationLayer.bounds.height), size: copyDurationLayer.bounds.size))
@@ -1207,6 +1226,7 @@ private final class SparseItemGridBindingImpl: SparseItemGridBinding {
             }
             
             let story = item.story
+            layer.bind(item: item, context: self.context, imageWidth: imageWidthSpec) // MARK: NAGRAM
             let hasSpoiler = false
             layer.updateHasSpoiler(hasSpoiler: hasSpoiler)
             
@@ -1316,8 +1336,7 @@ private final class SparseItemGridBindingImpl: SparseItemGridBinding {
                 isSelected = selectedIds.contains(story.id)
             }
             layer.updateSelection(theme: self.checkNodeTheme, isSelected: isSelected, animated: false)
-            
-            layer.bind(item: item)
+            // MARK: NAGRAM — The layer is bound before image data is assigned above.
         }
     }
     
@@ -1388,6 +1407,39 @@ private final class SparseItemGridBindingImpl: SparseItemGridBinding {
             return
         }
         self.onTapImpl?(item, itemLayer, point)
+    }
+    
+    var accessibilityContextMenuEnabledImpl: (() -> Bool)?
+    var accessibilityContextActionImpl: ((VisualMediaItem, CALayer) -> Bool)?
+    
+    /// VoiceOver: a tile reads "Story", then a video's duration (the tile shows it) and the date; selection is `.selected`; the
+    /// long-press menu is "More" while the gesture is on.
+    func accessibilityItem(item: SparseItemGrid.Item) -> SparseItemGrid.AccessibilityItem? {
+        guard let item = item as? VisualMediaItem else {
+            return nil
+        }
+        var value: String?
+        if case let .file(file) = item.story.media, file.isVideo, let duration = file.duration {
+            value = stringForDuration(Int32(floor(duration)))
+        }
+        // The date tells otherwise identical tiles apart.
+        let date = stringForMediumDate(timestamp: item.story.timestamp, strings: self.strings, dateTimeFormat: self.chatPresentationData.dateTimeFormat, withTime: false)
+        value = [value, date].compactMap { $0 }.joined(separator: ", ")
+        var traits: UIAccessibilityTraits = .button
+        if !item.isEnabled {
+            traits.insert(.notEnabled)
+        } else if let selectedIds = self.itemInteraction?.selectedIds, selectedIds.contains(item.story.id) {
+            traits.insert(.selected)
+        }
+        let contextActionName = (self.accessibilityContextMenuEnabledImpl?() ?? false) ? self.strings.Common_More : nil
+        return SparseItemGrid.AccessibilityItem(label: self.strings.Message_Story, value: value, traits: traits, contextActionName: contextActionName)
+    }
+    
+    func accessibilityPerformContextAction(item: SparseItemGrid.Item, itemLayer: CALayer) -> Bool {
+        guard let item = item as? VisualMediaItem else {
+            return false
+        }
+        return self.accessibilityContextActionImpl?(item, itemLayer) ?? false
     }
 
     func onTagTap() {
@@ -2301,6 +2353,25 @@ public final class PeerInfoStoryPaneNode: ASDisplayNode, PeerInfoPaneNode, ASScr
             }
         }
 
+        self.itemGrid.accessibilityItemFocused = { [weak self] rect in
+            guard let self else {
+                return
+            }
+            // A focused story below the fold: the profile scrolls the pane up, as for a story opened from elsewhere.
+            self.ensureRectVisible?(self.itemGrid.view, rect)
+        }
+        self.itemGridBinding.accessibilityContextMenuEnabledImpl = { [weak self] in
+            return self?.contextGestureContainerNode.isGestureEnabled ?? false
+        }
+        self.itemGridBinding.accessibilityContextActionImpl = { [weak self] item, itemLayer in
+            guard let self, let itemLayer = itemLayer as? ItemLayer, self.contextGestureContainerNode.isGestureEnabled else {
+                return false
+            }
+            let rect = self.itemGrid.frameForItem(layer: itemLayer)
+            self.openContextMenu(item: item.story, itemLayer: itemLayer, rect: rect, gesture: nil)
+            return true
+        }
+        
         self.contextGestureContainerNode.activated = { [weak self] gesture, _ in
             guard let strongSelf = self, let currentGestureItem = strongSelf.currentGestureItem else {
                 return
@@ -2476,6 +2547,23 @@ public final class PeerInfoStoryPaneNode: ASDisplayNode, PeerInfoPaneNode, ASScr
         }
     }
     
+    /// VoiceOver: the album tabs above the grid, then the grid. The grid's container starts at the pane's top (under
+    /// the tabs), so the frame sort would read the stories before the tabs.
+    override public var accessibilityElements: [Any]? {
+        get {
+            guard var elements = super.accessibilityElements else {
+                return nil
+            }
+            if self.contextGestureContainerNode.isNodeLoaded, let folderTabView = self.folderTab?.view, let gridIndex = elements.firstIndex(where: { ($0 as AnyObject) === self.contextGestureContainerNode.view }), let tabIndex = elements.firstIndex(where: { ($0 as AnyObject) === folderTabView }), gridIndex < tabIndex {
+                let grid = elements.remove(at: gridIndex)
+                elements.insert(grid, at: tabIndex)
+            }
+            return elements
+        } set(value) {
+            super.accessibilityElements = value
+        }
+    }
+    
     deinit {
         self.listDisposable?.dispose()
         self.hiddenMediaDisposable?.dispose()
@@ -2572,10 +2660,12 @@ public final class PeerInfoStoryPaneNode: ASDisplayNode, PeerInfoPaneNode, ASScr
                                 }
                                 
                                 if let imageSignal {
+                                    // MARK: NAGRAM — The folder menu renders this thumbnail outside the story grid.
+                                    let protectedImage = nagramSensitiveStoryThumbnail(context: self.context, media: story.media, image: imageSignal)
                                     iconSource = ContextMenuActionItemIconSource(
                                         size: CGSize(width: 24.0, height: 24.0),
                                         cornerRadius: 5.0,
-                                        signal: imageSignal
+                                        signal: protectedImage
                                     )
                                 }
                             }
@@ -2768,7 +2858,7 @@ public final class PeerInfoStoryPaneNode: ASDisplayNode, PeerInfoPaneNode, ASScr
                             return
                         }
                         
-                        let shareController = self.context.sharedContext.makeShareController(context: self.context, params: ShareControllerParams(
+                        let shareController = self.context.sharedContext.makeShareScreen(context: self.context, params: ShareControllerParams(
                             subject: .media(.story(peer: peerReference, id: item.id, media: TelegramMediaStory(storyId: EngineStoryId(peerId: peer.id, id: item.id), isMention: false)), nil),
                             externalShare: false
                         ))
@@ -3704,11 +3794,14 @@ public final class PeerInfoStoryPaneNode: ASDisplayNode, PeerInfoPaneNode, ASScr
                 deviceMetrics: deviceMetrics,
                 intrinsicInsets: UIEdgeInsets(top: mapOverscrollInset, left: 0.0, bottom: 0.0, right: 0.0),
                 safeInsets: UIEdgeInsets(),
+                reservedCorners: .none,
+                division: nil,
                 additionalInsets: UIEdgeInsets(),
                 statusBarHeight: nil,
                 inputHeight: nil,
                 inputHeightIsInteractivellyChanging: false,
-                inVoiceOver: false
+                inVoiceOver: false,
+                presentedInFormSheet: false
             ),
             navigationBarHeight: 0.0,
             topPadding: mapOverscrollInset + self.additionalNavigationHeight,
@@ -3769,7 +3862,7 @@ public final class PeerInfoStoryPaneNode: ASDisplayNode, PeerInfoPaneNode, ASScr
             
             let mapInfoFrame = CGRect(origin: CGPoint(x: 0.0, y: mapFrame.maxY + mapInfoTopInset), size: mapInfoLayout.contentSize)
             transition.updateFrame(node: mapInfoNode, frame: mapInfoFrame)
-            mapInfoReadyAndApply().1(ListViewItemApply(isOnScreen: true))
+            mapInfoReadyAndApply().1(ListViewItemApply())
             
             self.effectiveMapHeight += mapInfoLayout.contentSize.height + mapInfoTopInset
             
@@ -3983,7 +4076,8 @@ public final class PeerInfoStoryPaneNode: ASDisplayNode, PeerInfoPaneNode, ASScr
                             )
                             controller.presentInGlobalOverlay(contextController)
                         }
-                    }
+                    },
+                    contextAccessibilityLabel: self.presentationData.strings.Common_More
                 ))
             }
         }
@@ -4576,7 +4670,7 @@ public final class PeerInfoStoryPaneNode: ASDisplayNode, PeerInfoPaneNode, ASScr
                         context: self.context,
                         theme: presentationData.theme,
                         fitToHeight: self.isProfileEmbedded,
-                        animationName: "StoryListEmpty",
+                        animationName: "Photos",
                         title: isArchived ? presentationData.strings.StoryList_ArchivedEmptyState_Title : presentationData.strings.StoryList_SavedEmptyPosts_Title,
                         text: isArchived ? presentationData.strings.StoryList_ArchivedEmptyState_Text : presentationData.strings.StoryList_SavedEmptyPosts_Text,
                         actionTitle: (isArchived || !self.canManageStories) ? nil : presentationData.strings.StoryList_SavedAddAction,
@@ -5361,7 +5455,7 @@ public final class PeerInfoStoryPaneNode: ASDisplayNode, PeerInfoPaneNode, ASScr
                 urlBase = "\(peer.id.id._internalGetInt64Value())"
             }
             
-            let shareController = self.context.sharedContext.makeShareController(context: self.context, params: ShareControllerParams(
+            let shareController = self.context.sharedContext.makeShareScreen(context: self.context, params: ShareControllerParams(
                 subject: .url("https://t.me/\(urlBase)/a/\(id)"),
                 externalShare: false,
                 actionCompleted: { [weak self] in
@@ -5565,11 +5659,11 @@ private final class ExtractedContentSourceImpl: ContextExtractedContentSource {
     }
     
     func takeView() -> ContextControllerTakeViewInfo? {
-        return ContextControllerTakeViewInfo(containingItem: .node(self.sourceNode), contentAreaInScreenSpace: UIScreen.main.bounds)
+        return ContextControllerTakeViewInfo(containingItem: .node(self.sourceNode), contentAreaInScreenSpace: mainWindowScreenBounds)
     }
     
     func putBack() -> ContextControllerPutBackViewInfo? {
-        return ContextControllerPutBackViewInfo(contentAreaInScreenSpace: UIScreen.main.bounds)
+        return ContextControllerPutBackViewInfo(contentAreaInScreenSpace: mainWindowScreenBounds)
     }
 }
 
@@ -5800,11 +5894,11 @@ private final class ItemExtractedContentSource: ContextExtractedContentSource {
         
         return ContextControllerTakeViewInfo(
             containingItem: .node(self.sourceNode),
-            contentAreaInScreenSpace: contentArea ?? UIScreen.main.bounds
+            contentAreaInScreenSpace: contentArea ?? mainWindowScreenBounds
         )
     }
     
     func putBack() -> ContextControllerPutBackViewInfo? {
-        return ContextControllerPutBackViewInfo(contentAreaInScreenSpace: UIScreen.main.bounds)
+        return ContextControllerPutBackViewInfo(contentAreaInScreenSpace: mainWindowScreenBounds)
     }
 }

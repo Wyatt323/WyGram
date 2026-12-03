@@ -1,3 +1,6 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:objc_library.bzl", "objc_library")
+
 openssl_headers = [
     "aes.h",
     "asn1.h",
@@ -183,4 +186,8 @@ objc_library(
     ]
 )
 
-exports_files(["openssl-1.1.1d.tar.gz", "build-openssl-bazel.sh", "patch-conf.patch", "patch-include.patch"], visibility = ["//Swiftgram/WGUpdateOpenSSL:__pkg__"])
+# MARK: NAGRAM — independently namespaced OpenSSL used only by the local WyGram updater.
+exports_files(
+    ["openssl-1.1.1d.tar.gz", "build-openssl-bazel.sh", "patch-conf.patch", "patch-include.patch"],
+    visibility = ["//Nagram/WGUpdateOpenSSL:__pkg__"],
+)

@@ -57,7 +57,10 @@ public enum DeviceModel: CaseIterable, Equatable {
             .iPhone17,
             .iPhone17Pro,
             .iPhone17ProMax,
-            .iPhoneAir
+            .iPhoneAir,
+            .iPhoneDuo,
+            .iPhone18Pro,
+            .iPhone18ProMax
         ]
     }
     
@@ -135,6 +138,10 @@ public enum DeviceModel: CaseIterable, Equatable {
     case iPhone17Pro
     case iPhone17ProMax
     case iPhoneAir
+    case iPhoneDuo
+
+    case iPhone18Pro
+    case iPhone18ProMax
     
     case unknown(String)
     
@@ -256,6 +263,12 @@ public enum DeviceModel: CaseIterable, Equatable {
             return ["iPhone18,2"]
         case .iPhoneAir:
             return ["iPhone18,4"]
+        case .iPhoneDuo:
+            return ["iPhone19,4"]
+        case .iPhone18Pro:
+            return ["iPhone19,2"]
+        case .iPhone18ProMax:
+            return ["iPhone19,3", "iPhone19,7"]
         case let .unknown(modelId):
             return [modelId]
         }
@@ -379,6 +392,12 @@ public enum DeviceModel: CaseIterable, Equatable {
             return "iPhone 17 Pro Max"
         case .iPhoneAir:
             return "iPhone Air"
+        case .iPhoneDuo:
+            return "iPhone Duo"
+        case .iPhone18Pro:
+            return "iPhone 18 Pro"
+        case .iPhone18ProMax:
+            return "iPhone 18 Pro Max"
         case let .unknown(modelId):
             if modelId.hasPrefix("iPhone") {
                 return "Unknown iPhone"
@@ -410,10 +429,6 @@ public enum DeviceModel: CaseIterable, Equatable {
     }
     
     private init() {
-        // MARK: Swiftgram
-        #if targetEnvironment(simulator)
-        let modelCode = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"]
-        #else
         var systemInfo = utsname()
         uname(&systemInfo)
         let modelCode = withUnsafePointer(to: &systemInfo.machine) {
@@ -421,7 +436,6 @@ public enum DeviceModel: CaseIterable, Equatable {
                 ptr in String.init(validatingUTF8: ptr)
             }
         }
-        #endif
         var result: DeviceModel?
         if let modelCode {
             for model in DeviceModel.allCases {
