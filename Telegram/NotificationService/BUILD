@@ -2,6 +2,12 @@ load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library")
 load("@build_bazel_rules_apple//apple:ios.bzl", "ios_unit_test")
 load("@build_bazel_rules_apple//apple/testing/default_runner:ios_test_runner.bzl", "ios_test_runner")
 
+# MARK: NAGRAM — exercise the production decryptor with authenticated test packets.
+exports_files(
+    ["Sources/WyGramPushBridgeNotification.swift"],
+    visibility = ["//Tests/PushPreviewProbe:__pkg__"],
+)
+
 swift_library(
     name = "NotificationServiceExtensionLib",
     module_name = "NotificationServiceExtensionLib",

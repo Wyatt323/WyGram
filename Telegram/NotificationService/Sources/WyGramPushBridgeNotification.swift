@@ -1,12 +1,11 @@
 import Foundation
 import UserNotifications
+import AppLockState
 import WyGramSupport
 import TelegramCore
 
-// App-local account databases stay in place. A small, protected notification-key
-// bridge lets the extension recognize authenticated messages without opening or
-// copying the main account database. Compatibility alerts never reveal previews.
-func wygramNotificationFromBridge(_ initial: UNNotificationContent, accounts: [WyGramPushBridgeAccount]) -> UNNotificationContent? {
+// MARK: NAGRAM — authenticated payload previews use the main app's preview and lock state.
+func wygramNotificationFromBridge(_ initial: UNNotificationContent, accounts: [WyGramPushBridgeAccount], previewSettings: WyGramPushPreviewSettings? = nil, lockState: LockState? = nil) -> UNNotificationContent? {
     guard var encoded = initial.userInfo["p"] as? String, encoded.count <= 1024 * 1024 else { return nil }
     encoded = encoded.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
     while encoded.count % 4 != 0 { encoded.append("=") }
@@ -22,9 +21,29 @@ func wygramNotificationFromBridge(_ initial: UNNotificationContent, accounts: [W
     let aps = payload["aps"] as? [String: Any]
     let serviceUpdate = payload["loc-key"] != nil
     let visible = !serviceUpdate && aps?["alert"] != nil && outerAPS?["alert"] != nil
-    content.title = visible ? "WyGram" : ""
+    let locked = lockState.map { isAppLocked(state: $0) } ?? true
+    let showNames = !locked && previewSettings?.displayNames == true
+    let showBody = !locked && previewSettings?.displayPreviews == true
+    let alert = aps?["alert"] as? [String: Any]
+    let genericBody = (Locale.preferredLanguages.first?.hasPrefix("zh") ?? false) ? "你收到一条新消息，打开 WyGram 查看。" : "You have a new message. Open WyGram to view it."
+    content.title = ""
     content.subtitle = ""
-    content.body = visible ? ((Locale.preferredLanguages.first?.hasPrefix("zh") ?? false) ? "你收到一条新消息，打开 WyGram 查看。" : "You have a new message. Open WyGram to view it.") : ""
+    content.body = ""
+    if visible {
+        content.title = "WyGram"
+        if showNames {
+            let title = alert?["title"] as? String
+            if let topic = payload["topic_title"] as? String, !topic.isEmpty {
+                content.title = title.map { "\(topic) (\($0))" } ?? topic
+            } else if let title, !title.isEmpty {
+                content.title = title
+            }
+            content.subtitle = alert?["subtitle"] as? String ?? ""
+        }
+        let body = (alert?["body"] as? String) ?? (aps?["alert"] as? String)
+        content.body = showBody ? (body.flatMap { $0.isEmpty ? nil : $0 } ?? genericBody) : genericBody
+        content.threadIdentifier = aps?["thread-id"] as? String ?? initial.threadIdentifier
+    }
     content.categoryIdentifier = ""
     content.attachments = []
     content.userInfo["accountId"] = String(account.recordId)
@@ -33,7 +52,7 @@ func wygramNotificationFromBridge(_ initial: UNNotificationContent, accounts: [W
     } else if content.sound == nil, let sound = aps?["sound"] as? String, !sound.isEmpty, sound != "0" {
         content.sound = .default
     }
-    // Carry authenticated routing identifiers, never decrypted message text.
+    // Keep message text in the displayed content and only routing identifiers in userInfo.
     for key in ["from_id", "chat_id", "channel_id", "msg_id", "topic_id"] {
         if let value = payload[key] as? String, Int64(value) != nil { content.userInfo[key] = value }
     }

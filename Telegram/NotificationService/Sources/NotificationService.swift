@@ -945,7 +945,12 @@ private final class NotificationServiceHandler {
         let languagesCategory = "ios"
 
         let appGroupName = "group.\(baseAppBundleId)"
-        try! PasscodeEnvironment.shared.configure(PasscodeConfiguration(appGroupIdentifier: appGroupName, processRole: .appExtension))
+        // MARK: NAGRAM — re-signing failures should finish with the available fallback content.
+        do {
+            try PasscodeEnvironment.shared.configure(PasscodeConfiguration(appGroupIdentifier: appGroupName, processRole: .appExtension))
+        } catch {
+            return nil
+        }
         // MARK: NAGRAM — keep extensions on the explicitly shared WyGram account parent.
     let maybeAppGroupUrl = WyGramDirectShare.sharedAccountGroup()?.accountURL
 
@@ -979,7 +984,7 @@ private final class NotificationServiceHandler {
         if buildConfig.isInternalBuild {
             loggingSettings = LoggingSettings(logToFile: true, logToConsole: false, redactSensitiveData: true)
         }
-        let _ = (self.accountManager.transaction { transaction -> LoggingSettings? in
+        let loggingDisposable = (self.accountManager.transaction { transaction -> LoggingSettings? in
             if let value = transaction.getSharedData(SharedDataKeys.loggingSettings)?.get(LoggingSettings.self) {
                 return value
             } else {
@@ -991,7 +996,10 @@ private final class NotificationServiceHandler {
             }
             semaphore.signal()
         })
-        semaphore.wait()
+        // MARK: NAGRAM — a busy account database must not consume the extension's whole lifetime here.
+        let loggingResult = semaphore.wait(timeout: .now() + 2.0)
+        loggingDisposable.dispose()
+        guard loggingResult == .success else { return nil }
         
         Logger.shared.log("NotificationService \(episode)", "Logging settings: (logToFile: \(loggingSettings.logToFile))")
         
@@ -1677,18 +1685,19 @@ private final class NotificationServiceHandler {
                                 // this path that needs the connection is cut off at one deadline counted
                                 // from handler creation, leaving slack for the postbox-only work after the
                                 // fetches (unread count, content generation), so a slow poll cannot push
-                                // the fetch step past expiry. The poll additionally has its own 15 s cap:
+                                // the fetch step past expiry. The poll additionally has its own 5 s cap:
                                 // without one, a push arriving while no connection can be established (a
                                 // dead proxy, a blocked network) kept polling until the system expired the
                                 // extension, and every retry along the way was a fresh connection attempt
                                 // (bugs.telegram.org/c/64534, /c/61583). Giving up shows the payload's own
                                 // text instead of the fetched message, which is the same content the
                                 // expiry path would have shown, only sooner and without the retries.
-                                let connectionDeadline = strongSelf.startTimestamp + 25.0
+                                // MARK: NAGRAM — bound notification enrichment so text is delivered promptly.
+                                let connectionDeadline = strongSelf.startTimestamp + 8.0
                                 let remainingBudget: () -> Double = {
                                     return max(0.5, connectionDeadline - CFAbsoluteTimeGetCurrent())
                                 }
-                                let pollBudget: Double = 15.0
+                                let pollBudget: Double = 5.0
                                 let pollCompleted = Atomic<Bool>(value: false)
                                 let connectionGaveUp = Atomic<Bool>(value: false)
 
@@ -2026,9 +2035,9 @@ private final class NotificationServiceHandler {
                                             resolvedEmojiFiles = .single([:])
                                         }
 
-                                        // Each fetch gets at most 10 s, and never more than is left before
+                                        // Each optional fetch gets at most 2 s, and never more than is left before
                                         // the deadline.
-                                        let fetchBudget = min(10.0, remainingBudget())
+                                        let fetchBudget = min(2.0, remainingBudget())
 
                                         Logger.shared.log("NotificationService \(episode)", "Will fetch media")
                                         let _ = (combineLatest(queue: queue,
@@ -2354,7 +2363,7 @@ private final class NotificationServiceHandler {
                                     // completion back even after the poll has given up. Delivery reports
                                     // are best-effort, so dropping the in-flight request is fine.
                                     reportDeliverySignal = _internal_reportMessageDelivery(postbox: stateManager.postbox, network: stateManager.network, messageIds: [messageId], fromPushNotification: true)
-                                    |> timeout(remainingBudget(), queue: queue, alternate: .single(true))
+                                    |> timeout(min(2.0, remainingBudget()), queue: queue, alternate: .single(true))
                                 } else {
                                     reportDeliverySignal = .single(true)
                                 }
@@ -2877,7 +2886,12 @@ final class NotificationService: UNNotificationServiceExtension {
         let content = self.content
         if let directory = WyGramPushDirectory.current() {
             WyGramPushStatus.received(directory: directory.url, value: "delivered")
-            if let bridged = wygramNotificationFromBridge(request.content, accounts: WyGramPushBridge.accounts(directory: directory.url)) {
+            // MARK: NAGRAM — retain native processing when the account database is shared.
+            let sharedAccountsAvailable = WyGramDirectShare.sharedAccountGroup().map {
+                FileManager.default.fileExists(atPath: rootPathForBasePath($0.accountURL.path) + "/accounts-metadata")
+            } ?? false
+            let lockState = WyGramPushBridge.lockStateData(directory: directory.url).flatMap { try? JSONDecoder().decode(LockState.self, from: $0) }
+            if !sharedAccountsAvailable, let bridged = wygramNotificationFromBridge(request.content, accounts: WyGramPushBridge.accounts(directory: directory.url), previewSettings: WyGramPushBridge.previewSettings(directory: directory.url), lockState: lockState) {
                 self.contentHandler = nil
                 contentHandler(bridged)
                 return

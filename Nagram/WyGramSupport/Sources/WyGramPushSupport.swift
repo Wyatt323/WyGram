@@ -144,19 +144,12 @@ public struct WyGramPushBridgeAccount: Codable {
 public enum WyGramPushBridge {
     public static func write(_ account: WyGramPushBridgeAccount, directory: URL) throws {
         guard account.keyId.count == 8, account.key.count == 256 else { throw CocoaError(.fileWriteInvalidFileName) }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let path = directory.appendingPathComponent("account-\(account.recordId).json")
-        try JSONEncoder().encode(account).write(to: path, options: .atomic)
-        var attributes: [FileAttributeKey: Any] = [.posixPermissions: 0o600]
-        #if os(iOS)
-        attributes[.protectionKey] = FileProtectionType.completeUntilFirstUserAuthentication
-        #endif
-        try FileManager.default.setAttributes(attributes, ofItemAtPath: path.path)
+        try self.writeProtectedData(JSONEncoder().encode(account), name: "account-\(account.recordId).json", directory: directory)
     }
 
     public static func accounts(directory: URL) -> [WyGramPushBridgeAccount] {
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey])) ?? []
-        return files.prefix(100).compactMap { file in
+        return files.filter { $0.lastPathComponent.hasPrefix("account-") && $0.pathExtension == "json" }.prefix(100).compactMap { file in
             guard file.lastPathComponent.hasPrefix("account-"), file.pathExtension == "json",
                   let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]), values.isRegularFile == true, values.isSymbolicLink != true,
                   let data = try? Data(contentsOf: file), data.count < 8192,

@@ -14,6 +14,7 @@ import FastBlur
 import AppLockState
 import PassKit
 import PasscodeCore
+import WyGramSupport // MARK: NAGRAM
 
 private func isLocked(passcodeSettings: PresentationPasscodeSettings, state: LockState) -> Bool {
     if state.isManuallyLocked {
@@ -277,6 +278,21 @@ public final class AppLockContextImpl: AppLockContext {
             
             strongSelf.updateTimestampRenewTimer(shouldRun: isApplicationActive && !isCurrentlyLocked)
             strongSelf.lockStatus.update(isPasscodeLocked: isCurrentlyLocked, isApplicationActive: isApplicationActive, isApplicationInForeground: isApplicationInForeground)
+
+            // MARK: NAGRAM — the local-storage notification bridge follows the same lock clock.
+            let notificationLockState = LockState(
+                isManuallyLocked: isCurrentlyLocked,
+                autolockTimeout: accessChallengeData.data.isLockable ? passcodeSettings.autolockTimeout : nil,
+                applicationActivityTimestamp: state.applicationActivityTimestamp
+            )
+            strongSelf.syncQueue.async {
+                guard UserDefaults.standard.string(forKey: WyGramDirectShare.selectionKey) == "local", let directory = WyGramPushDirectory.current() else { return }
+                do {
+                    try WyGramPushBridge.writeLockState(JSONEncoder().encode(notificationLockState), directory: directory.url)
+                } catch {
+                    WyGramPushStatus.record("bridge.lock", value: "write_failed")
+                }
+            }
             
             if shouldDisplayCoveringView {
                 if strongSelf.coveringView == nil, let window = strongSelf.window {

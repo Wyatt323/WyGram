@@ -91,9 +91,24 @@ private final class WyGramPushList: WyGramSettingsTableController {
         default: serverText = self.text("登记失败：", "Registration failed: ") + server
         }
         let bridgeText: String
-        if UserDefaults.standard.string(forKey: "wygram.applicationDataStorage") == "local" {
-            bridgeText = directory.map { WyGramPushBridge.accounts(directory: $0.url).contains(where: { $0.recordId == self.accountId }) ? self.text("兼容通用提醒已准备", "Generic compatibility alerts ready") : self.text("共享组可访问，等待账号配置", "Shared group available; waiting for account") } ?? self.text("证书共享组不可访问", "Signing shared groups unavailable")
-        } else { bridgeText = self.text("使用原有共享账号存储", "Using shared account storage") }
+        if UserDefaults.standard.string(forKey: WyGramDirectShare.selectionKey) == "local" {
+            if let directory {
+                let ready = WyGramPushBridge.accounts(directory: directory.url).contains(where: { $0.recordId == self.accountId })
+                if !ready {
+                    bridgeText = self.text("共享组可访问，等待账号配置", "Shared group available, awaiting account configuration")
+                } else if let settings = WyGramPushBridge.previewSettings(directory: directory.url), WyGramPushBridge.lockStateData(directory: directory.url) != nil {
+                    bridgeText = settings.displayPreviews
+                        ? self.text("兼容提醒，正文预览已开启（受应用锁控制）", "Compatibility alerts with previews, subject to app lock")
+                        : self.text("兼容提醒，正文预览已关闭", "Compatibility alerts with previews disabled")
+                } else {
+                    bridgeText = self.text("兼容提醒已准备，等待预览状态同步", "Compatibility alerts ready, awaiting preview configuration")
+                }
+            } else {
+                bridgeText = self.text("证书共享组不可访问", "Signing shared groups unavailable")
+            }
+        } else {
+            bridgeText = self.text("使用原有共享账号存储", "Using shared account storage")
+        }
         self.rows = [
             (self.text("系统通知", "System notifications"), self.authorization),
             (self.text("苹果推送注册", "Apple registration"), appleText),
@@ -151,7 +166,7 @@ private final class WyGramPushList: WyGramSettingsTableController {
             if let identity = capabilities.applicationIdentifier, let bundleId = Bundle.main.bundleIdentifier, !identity.hasSuffix("." + bundleId) {
                 return self.text("当前签名身份与 WyGram 不一致。请签名提供方为现有应用配置匹配的推送权限和描述文件。Telegram 应用也需要对应的推送服务配置。", "The signing identity does not match WyGram. Ask the signing provider for matching push permissions and profiles for this app. The Telegram application also needs corresponding push-service configuration.")
             }
-            return self.text("服务器接受登记不代表已送达。本地存储模式使用通用新消息提醒，不展示原文。", "Accepted registration does not prove delivery. App-local storage uses generic alerts without message previews.")
+            return self.text("服务器接受登记不代表已送达。本地存储模式按预览设置和应用锁状态显示已解密内容，配置尚未就绪时显示通用提醒。", "Accepted registration does not prove delivery. App-local previews follow notification settings and app lock. Generic alerts appear until that configuration is ready.")
         }
         return self.text("本机测试会在 5 秒后显示，请先切到后台或锁屏。它只验证系统通知显示，不验证 Telegram 远程推送。复制的状态不包含推送令牌、密钥或消息内容。", "The local test appears after 5 seconds; background or lock the phone first. It tests system presentation, not remote Telegram delivery. Copied status contains no tokens, keys or messages.")
     }

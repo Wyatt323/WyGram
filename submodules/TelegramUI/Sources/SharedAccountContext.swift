@@ -1827,6 +1827,14 @@ public final class SharedAccountContextImpl: SharedAccountContext {
         let settings = self.accountManager.sharedData(keys: [ApplicationSpecificSharedDataKeys.inAppNotificationSettings])
         |> map { sharedData -> (allAccounts: Bool, includeMuted: Bool) in
             let settings = sharedData.entries[ApplicationSpecificSharedDataKeys.inAppNotificationSettings]?.get(InAppNotificationSettings.self) ?? InAppNotificationSettings.defaultSettings
+            // MARK: NAGRAM — publish preview choices before the token-only distinct filter.
+            if UserDefaults.standard.string(forKey: WyGramDirectShare.selectionKey) == "local", let directory = WyGramPushDirectory.current() {
+                do {
+                    try WyGramPushBridge.writePreviewSettings(WyGramPushPreviewSettings(displayNames: settings.displayNameOnLockscreen, displayPreviews: settings.displayPreviews), directory: directory.url)
+                } catch {
+                    WyGramPushStatus.record("bridge.preview", value: "write_failed")
+                }
+            }
             return (settings.displayNotificationsFromAllAccounts, false)
         }
         |> distinctUntilChanged(isEqual: { lhs, rhs in
