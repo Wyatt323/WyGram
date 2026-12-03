@@ -181,10 +181,25 @@ public enum WyGramPushStatus {
         guard !code.isEmpty, code.count <= 80, code.rangeOfCharacter(from: CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_").inverted) == nil else { return "REQUEST_FAILED" }
         return code
     }
-    public static func received(directory: URL, value: String) {
+    public static func received(directory: URL, value: String, at date: Date = Date()) {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let event: [String: Any] = ["time": Date().timeIntervalSince1970, "result": value]
+        let event: [String: Any] = ["time": date.timeIntervalSince1970, "result": value]
         if let data = try? JSONSerialization.data(withJSONObject: event) { try? data.write(to: directory.appendingPathComponent("last-received.json"), options: .atomic) }
+    }
+    public static func completed(directory: URL, receivedAt: Date, duration: TimeInterval, result: String) {
+        guard duration.isFinite, duration >= 0 else { return }
+        if let latest = self.lastReceived(directory: directory), latest > receivedAt { return }
+        let event: [String: Any] = ["time": receivedAt.timeIntervalSince1970, "result": result, "processing_seconds": duration]
+        if let data = try? JSONSerialization.data(withJSONObject: event) {
+            try? data.write(to: directory.appendingPathComponent("last-received.json"), options: .atomic)
+        }
+    }
+    public static func lastProcessing(directory: URL) -> (duration: TimeInterval, result: String)? {
+        guard let data = try? Data(contentsOf: directory.appendingPathComponent("last-received.json")), data.count < 4096,
+              let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let duration = event["processing_seconds"] as? Double, duration.isFinite, duration >= 0,
+              let result = event["result"] as? String else { return nil }
+        return (duration, result)
     }
     public static func lastReceived(directory: URL) -> Date? {
         guard let data = try? Data(contentsOf: directory.appendingPathComponent("last-received.json")), data.count < 4096,

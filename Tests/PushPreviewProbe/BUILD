@@ -8,6 +8,7 @@ swift_library(
     srcs = [
         "Probe.swift",
         "//Telegram/NotificationService:Sources/WyGramPushBridgeNotification.swift",
+        "//Telegram/NotificationService:Sources/WyGramNotificationDelivery.swift",
     ],
     deps = [
         "//Nagram/WyGramSupport:WyGramSupport",

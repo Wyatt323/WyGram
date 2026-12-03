@@ -1,6 +1,6 @@
-# WyGram 1.1.10 原版身份定制版
+# WyGram 1.1.11 原版身份定制版
 
-已将 NextAlone/Nagram-iOS 从 `c896e0059ef6740349963534d7b2ea6688db22be` 至 `c0510b05dcba4f9b2d920a4ccf8723c19c3b9c2a` 的 29 个提交合入现有功能源码。显示版本为 1.1.10，构建号为 32。依用户本轮要求，应用标识使用原版的 `xyz.nextalone.nagram`，扩展、共享组及钥匙串组按原版身份派生。交付方式为 GitHub Release IPA，用户使用 LCSign 签名安装。
+已将 NextAlone/Nagram-iOS 从 `c896e0059ef6740349963534d7b2ea6688db22be` 至 `c0510b05dcba4f9b2d920a4ccf8723c19c3b9c2a` 的 29 个提交合入现有功能源码。显示版本为 1.1.11，构建号为 33。依用户本轮要求，应用标识使用原版的 `xyz.nextalone.nagram`，扩展、共享组及钥匙串组按原版身份派生。交付方式为 GitHub Release IPA，用户使用 LCSign 签名安装。
 
 ## 功能与数据
 
@@ -24,14 +24,14 @@ API 从作者公开原始发行包核对，原版 API ID 为 37425841。构建�
 python3 -u build-system/Make/Make.py \
   --overrideXcodeVersion --bazelUserRoot=../nagram-bazel build \
   --configurationPath=build-input/nagram-original-identity.json \
-  --xcodeManagedCodesigning --unsigned --buildNumber=32 \
+  --xcodeManagedCodesigning --unsigned --buildNumber=33 \
   --configuration=release_arm64 --continueOnError
 ```
 
-原始构建产物为 `bazel-bin/Telegram/Telegram.ipa`。本地交付包补充 ad-hoc 参考签名结构，文件名为 `WyGram 1.1.10.ipa`。个人签名由 LCSign 完成。应用与同签名的原版 Nagram 使用同一安装身份，覆盖安装需沿用现有 Nagram 的签名材料和实际授权。
+原始构建产物为 `bazel-bin/Telegram/Telegram.ipa`。本地交付包补充 ad-hoc 参考签名结构，文件名为 `WyGram 1.1.11.ipa`。个人签名由 LCSign 完成。应用与同签名的原版 Nagram 使用同一安装身份，覆盖安装需沿用现有 Nagram 的签名材料和实际授权。
 
 ## 验证范围
 
-历次构建及组件检查记录见项目 outputs 和各版说明。本版的完整构建、保留功能回归及模拟器运行结果记录于 1.1.10 的构建报告。
+历次构建及组件检查记录见项目 outputs 和各版说明。本版的完整构建、保留功能回归及模拟器运行结果记录于 1.1.11 的构建报告。
 
 LCSign 真机覆盖安装、原有真实账号升级、双方真实收发和完整 OTA 链路需安装后验证。用户已确认同证书下原版 Nagram 能收到远程通知。本版沿用该项目的应用 ID 和 API，实际后台及锁屏消息投递仍以手机收件结果确认。

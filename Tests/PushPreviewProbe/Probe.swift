@@ -125,6 +125,101 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         let savedLock = WyGramPushBridge.lockStateData(directory: directory).flatMap { try? JSONDecoder().decode(LockState.self, from: $0) }
         self.check(savedLock != nil && !isAppLocked(state: savedLock!), "Stored lock snapshot uses production lock decoder")
         self.check(WyGramPushBridge.accounts(directory: directory).count == 1, "Preview metadata is excluded from account key enumeration")
+        WyGramPushStatus.received(directory: directory, value: "delivered")
+        self.check(WyGramPushStatus.lastProcessing(directory: directory) == nil, "Old receipt records have no invented processing duration")
+        let receivedAt = Date(timeIntervalSince1970: 1796200000)
+        WyGramPushStatus.received(directory: directory, value: "delivered", at: receivedAt)
+        WyGramPushStatus.completed(directory: directory, receivedAt: receivedAt, duration: 0.125, result: "native")
+        self.check(WyGramPushStatus.lastReceived(directory: directory) == receivedAt, "Processing report keeps the actual receipt time")
+        self.check(WyGramPushStatus.lastProcessing(directory: directory)?.duration == 0.125, "Processing duration survives the shared status file")
+        self.check(WyGramPushStatus.lastProcessing(directory: directory)?.result == "native", "Processing route is available to notification diagnostics")
+        WyGramPushStatus.completed(directory: directory, receivedAt: receivedAt, duration: .nan, result: "native")
+        self.check(WyGramPushStatus.lastProcessing(directory: directory)?.duration == 0.125, "Invalid timing cannot replace a valid receipt record")
+        WyGramPushStatus.received(directory: directory, value: "delivered", at: receivedAt.addingTimeInterval(1))
+        WyGramPushStatus.completed(directory: directory, receivedAt: receivedAt, duration: 1, result: "deadline")
+        self.check(WyGramPushStatus.lastProcessing(directory: directory) == nil, "An older completion keeps the newer receipt diagnostics")
+        try self.exerciseDelivery()
+    }
+
+    func exerciseDelivery() throws {
+        self.check(WyGramNotificationDelivery.processingTimeLimit == 8.0, "Whole-request deadline starts with the existing eight-second budget")
+        let fallback = UNMutableNotificationContent()
+        fallback.title = "WyGram"
+        fallback.body = "PRIVACY_SAFE_FALLBACK"
+        let completed = DispatchSemaphore(value: 0)
+        let workerStarted = DispatchSemaphore(value: 0)
+        let releaseWorker = DispatchSemaphore(value: 0)
+        let workerFinished = DispatchSemaphore(value: 0)
+        let resultLock = NSLock()
+        var reasons: [WyGramNotificationDelivery.Reason] = []
+        var bodies: [String] = []
+        var duration: TimeInterval = 0
+        let delivery = WyGramNotificationDelivery(fallback: fallback, timeout: 0.15) { content, reason, seconds in
+            resultLock.lock()
+            reasons.append(reason)
+            bodies.append(content.body)
+            duration = seconds
+            resultLock.unlock()
+            completed.signal()
+        }
+        let snapshot = UNMutableNotificationContent()
+        snapshot.body = "LOCKED_MESSAGE_SNAPSHOT"
+        delivery.updateFallback(snapshot)
+        snapshot.body = "MUTATED_LATER"
+        DispatchQueue(label: "wygram.notification.blocked-worker").async {
+            workerStarted.signal()
+            releaseWorker.wait()
+            delivery.finish(content: fallback, reason: .native)
+            workerFinished.signal()
+        }
+        self.check(workerStarted.wait(timeout: .now() + 1) == .success, "Simulated database work starts before network budget setup")
+        let didComplete = completed.wait(timeout: .now() + 1) == .success
+        releaseWorker.signal()
+        self.check(didComplete, "Independent delivery deadline fires while the native worker is blocked")
+        self.check(workerFinished.wait(timeout: .now() + 1) == .success, "Blocked native worker can resume after deadline delivery")
+        resultLock.lock()
+        let recordedReasons = reasons
+        let recordedBodies = bodies
+        let recordedDuration = duration
+        resultLock.unlock()
+        self.check(recordedReasons == [.deadline], "Late native completion cannot deliver a second notification")
+        self.check(recordedBodies == ["LOCKED_MESSAGE_SNAPSHOT"], "Deadline uses an immutable snapshot with current privacy settings")
+        self.check(recordedDuration >= 0.1 && recordedDuration < 1.0, "Independent timer measures processing without the blocked queue")
+        self.check(!delivery.isPending, "Finished delivery leaves no pending completion")
+        delivery.updateFallback(fallback)
+        delivery.finish(reason: .systemExpiry)
+        self.check(completed.wait(timeout: .now() + 0.05) == .timedOut, "System expiry and later updates cannot repeat completion")
+
+        let group = DispatchGroup()
+        let raceLock = NSLock()
+        var raceCompletions = 0
+        for _ in 0 ..< 64 {
+            let gate = WyGramNotificationDelivery(fallback: fallback, timeout: 1) { _, _, _ in
+                raceLock.lock()
+                raceCompletions += 1
+                raceLock.unlock()
+            }
+            for reason in [WyGramNotificationDelivery.Reason.native, .deadline, .systemExpiry] {
+                group.enter()
+                DispatchQueue.global().async {
+                    gate.finish(reason: reason)
+                    group.leave()
+                }
+            }
+        }
+        self.check(group.wait(timeout: .now() + 2) == .success, "Concurrent native, deadline and expiry completions finish")
+        raceLock.lock()
+        let count = raceCompletions
+        raceLock.unlock()
+        self.check(count == 64, "All sixty-four completion races invoke their handler exactly once")
+
+        var independent: [String] = []
+        let first = WyGramNotificationDelivery(fallback: fallback, timeout: 1) { _, _, _ in independent.append("first") }
+        let second = WyGramNotificationDelivery(fallback: fallback, timeout: 1) { _, _, _ in independent.append("second") }
+        first.finish(reason: .replaced)
+        self.check(second.isPending, "Finishing an older request preserves a newer request")
+        second.finish(reason: .bridge)
+        self.check(independent == ["first", "second"], "Consecutive requests keep independent callbacks")
     }
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
@@ -143,7 +238,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
             textView.text = "Passed \(self.checks.count) notification preview checks\n\n" + self.checks.joined(separator: "\n")
             controller.view.addSubview(textView)
             let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            let report: [String: Any] = ["passed": true, "checks": self.checks, "scope": "Production bridge decryptor and lock evaluation with synthetic authenticated MTProto packets. No real account or APNs transport."]
+            let report: [String: Any] = ["passed": true, "checks": self.checks, "scope": "Production bridge decryptor, native lock evaluation and whole-request completion timer with synthetic authenticated MTProto packets, blocked worker and sixty-four concurrent completion races. No real account or APNs transport."]
             try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: documents.appendingPathComponent("results.json"), options: .atomic)
         } catch {
             fatalError("Notification preview regression failed: \(error)")

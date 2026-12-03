@@ -4,7 +4,10 @@ load("@build_bazel_rules_apple//apple/testing/default_runner:ios_test_runner.bzl
 
 # MARK: NAGRAM — exercise the production decryptor with authenticated test packets.
 exports_files(
-    ["Sources/WyGramPushBridgeNotification.swift"],
+    [
+        "Sources/WyGramPushBridgeNotification.swift",
+        "Sources/WyGramNotificationDelivery.swift",
+    ],
     visibility = ["//Tests/PushPreviewProbe:__pkg__"],
 )
 

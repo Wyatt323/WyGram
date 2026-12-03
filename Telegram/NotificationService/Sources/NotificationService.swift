@@ -639,7 +639,7 @@ private struct NotificationContent: CustomStringConvertible {
         return intent
     }
 
-    func generate() -> UNNotificationContent {
+    func generate(allowEnrichment: Bool = true) -> UNNotificationContent {
         var content = UNMutableNotificationContent()
         
         //Logger.shared.log("NotificationService", "Generating final content: \(self.description)")
@@ -659,7 +659,7 @@ private struct NotificationContent: CustomStringConvertible {
             if #available(iOS 18.0, *) {
                 // Not while locked: the locked message below replaces only `body`, and an `attributedBody` set
                 // here would still show the message's text.
-                if self.isLockedMessage == nil, !self.resolvedEmojiFiles.isEmpty {
+                if allowEnrichment, self.isLockedMessage == nil, !self.resolvedEmojiFiles.isEmpty {
                     let attributedString = NSMutableAttributedString(string: body)
                     
                     let sortedEmoji = self.customEmoji.sorted(by: { $0.range.lowerBound < $1.range.lowerBound })
@@ -735,7 +735,7 @@ private struct NotificationContent: CustomStringConvertible {
         }
 
         if #available(iOS 15.0, *) {
-            if self.isLockedMessage == nil, let sender = self.sender, let donatedSenderName = names.donatedSenderName, let displayedSenderName = names.displayedSenderName {
+            if allowEnrichment, self.isLockedMessage == nil, let sender = self.sender, let donatedSenderName = names.donatedSenderName, let displayedSenderName = names.displayedSenderName {
                 let donatedIntent = self.incomingMessageIntent(sender: sender, senderName: donatedSenderName, groupName: donatedSenderName, body: content.body)
 
                 let interaction = INInteraction(intent: donatedIntent, response: nil)
@@ -2863,12 +2863,8 @@ private final class BoxedNotificationServiceHandler {
 @available(iOSApplicationExtension 10.0, iOS 10.0, *)
 @objc(NotificationService)
 final class NotificationService: UNNotificationServiceExtension {
-    private var impl: QueueLocalObject<BoxedNotificationServiceHandler>?
-
-    private var initialContent: UNNotificationContent?
-    private let content = Atomic<NotificationContent?>(value: nil)
-    private var contentHandler: ((UNNotificationContent) -> Void)?
-    private var episode: String?
+    // MARK: NAGRAM — each request has its own completion and independent deadline.
+    private let delivery = Atomic<WyGramNotificationDelivery?>(value: nil)
     
     override init() {
         super.init()
@@ -2876,84 +2872,65 @@ final class NotificationService: UNNotificationServiceExtension {
 
     override func didReceive(_ request: UNNotificationRequest, withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void) {
         let episode = String(UInt32.random(in: 0 ..< UInt32.max), radix: 16)
-        self.episode = episode
-        self.initialContent = request.content
-        self.contentHandler = contentHandler
-        let _ = self.content.swap(nil)
-
-        self.impl = nil
-
-        let content = self.content
+        let receivedAt = Date()
+        let implementation = Atomic<QueueLocalObject<BoxedNotificationServiceHandler>?>(value: nil)
+        let content = Atomic<NotificationContent?>(value: nil)
+        let delivery = WyGramNotificationDelivery(fallback: wygramNotificationWithoutSharedStorage(request.content)) { finalContent, reason, duration in
+            let _ = implementation.swap(nil)
+            contentHandler(finalContent)
+            if let directory = WyGramPushDirectory.current() {
+                WyGramPushStatus.completed(directory: directory.url, receivedAt: receivedAt, duration: duration, result: reason.rawValue)
+            }
+        }
+        self.delivery.swap(delivery)?.finish(reason: .replaced)
         if let directory = WyGramPushDirectory.current() {
-            WyGramPushStatus.received(directory: directory.url, value: "delivered")
+            WyGramPushStatus.received(directory: directory.url, value: "delivered", at: receivedAt)
             // MARK: NAGRAM — retain native processing when the account database is shared.
             let sharedAccountsAvailable = WyGramDirectShare.sharedAccountGroup().map {
                 FileManager.default.fileExists(atPath: rootPathForBasePath($0.accountURL.path) + "/accounts-metadata")
             } ?? false
             let lockState = WyGramPushBridge.lockStateData(directory: directory.url).flatMap { try? JSONDecoder().decode(LockState.self, from: $0) }
             if !sharedAccountsAvailable, let bridged = wygramNotificationFromBridge(request.content, accounts: WyGramPushBridge.accounts(directory: directory.url), previewSettings: WyGramPushBridge.previewSettings(directory: directory.url), lockState: lockState) {
-                self.contentHandler = nil
-                contentHandler(bridged)
+                delivery.finish(content: bridged, reason: .bridge)
                 return
             }
         }
 
-        self.impl = QueueLocalObject(queue: queue, generate: { [weak self] in
+        guard delivery.isPending else { return }
+        let nativeImplementation = QueueLocalObject(queue: queue, generate: {
+            guard delivery.isPending else { return BoxedNotificationServiceHandler(value: nil) }
             let handler = NotificationServiceHandler(
                 queue: queue,
                 episode: episode,
                 updateCurrentContent: { value in
                     let _ = content.swap(value)
+                    // This snapshot keeps privacy/filtering while avoiding image and Siri work.
+                    delivery.updateFallback(value.generate(allowEnrichment: false))
                 },
                 completed: {
-                    guard let strongSelf = self else {
-                        return
-                    }
-                    strongSelf.impl = nil
-
-                    if let contentHandler = strongSelf.contentHandler {
-                        Logger.shared.log("NotificationService \(episode)", "Complete handling notification")
-                        
-                        strongSelf.contentHandler = nil
-                        
-                        if let content = content.with({ $0 }) {
-                            contentHandler(content.generate())
-                        } else if let initialContent = strongSelf.initialContent {
-                            contentHandler(initialContent)
-                        }
+                    guard delivery.isPending else { return }
+                    if let content = content.with({ $0 }) {
+                        delivery.finish(content: content.generate(), reason: .native)
                     } else {
-                        Logger.shared.log("NotificationService \(episode)", "Attempted to repeatedly complete handling notification")
+                        delivery.finish(reason: .native)
                     }
                 },
                 requestIdentifier: request.identifier,
                 payload: request.content.userInfo
             )
-            if handler == nil, let strongSelf = self, let callback = strongSelf.contentHandler, let initialContent = strongSelf.initialContent {
-                strongSelf.contentHandler = nil
-                callback(wygramNotificationWithoutSharedStorage(initialContent))
+            if handler == nil {
+                delivery.finish(reason: .unavailable)
             }
-            return BoxedNotificationServiceHandler(value: handler)
+            return BoxedNotificationServiceHandler(value: delivery.isPending ? handler : nil)
         })
+        let _ = implementation.swap(nativeImplementation)
+        if !delivery.isPending {
+            let _ = implementation.swap(nil)
+        }
     }
     
     override func serviceExtensionTimeWillExpire() {
-        // Releasing impl deallocates the handler on its queue, which disposes the in-flight
-        // poll (getDifference/state replay) and drops the keep-alive network connection.
-        // Without this, that work keeps running after the system takes back control and
-        // continues to consume CPU for as long as the extension process stays alive.
-        self.impl = nil
-
-        if let contentHandler = self.contentHandler {
-            self.contentHandler = nil
-            
-            Logger.shared.log("NotificationService \(self.episode ?? "???")", "Completing due to serviceExtensionTimeWillExpire")
-            
-            if let content = self.content.with({ $0 }) {
-                contentHandler(content.generate())
-            } else if let initialContent = self.initialContent {
-                contentHandler(initialContent)
-            }
-        }
+        self.delivery.with({ $0 })?.finish(reason: .systemExpiry)
     }
 }
 

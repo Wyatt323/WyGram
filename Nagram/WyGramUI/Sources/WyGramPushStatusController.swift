@@ -79,7 +79,20 @@ private final class WyGramPushList: WyGramSettingsTableController {
         let apple = WyGramPushStatus.value("apple") ?? "waiting"
         let server = WyGramPushStatus.value("server.\(self.accountId)") ?? "not_registered"
         let last = directory.flatMap { WyGramPushStatus.lastReceived(directory: $0.url) }
+        let processing = directory.flatMap { WyGramPushStatus.lastProcessing(directory: $0.url) }
         let formatter = DateFormatter(); formatter.dateStyle = .short; formatter.timeStyle = .medium
+        var lastText = last.map { formatter.string(from: $0) } ?? self.text("暂无记录", "No record yet")
+        if let processing {
+            let route: String
+            switch processing.result {
+            case "deadline": route = self.text("达到处理时限", "Processing deadline")
+            case "system_expiry": route = self.text("系统结束处理", "System expiry")
+            case "bridge": route = self.text("兼容载荷", "Compatibility payload")
+            case "native": route = self.text("原生处理", "Native processing")
+            default: route = self.text("后备提醒", "Fallback")
+            }
+            lastText += "\n" + self.text("扩展处理 ", "Extension processing ") + String(format: "%.1f", processing.duration) + self.text(" 秒 · ", " s · ") + route
+        }
         let identity = capabilities.applicationIdentifier.map { $0.hasSuffix("." + (Bundle.main.bundleIdentifier ?? "")) }
         let identityText = identity.map { $0 ? self.text("与应用一致", "Matches app") : self.text("与应用不一致", "Does not match app") } ?? self.text("无法读取", "Unavailable")
         let appleText = apple == "registered" ? self.text("已取得苹果推送令牌", "Apple token received") : (apple == "waiting" ? self.text("等待苹果注册结果", "Waiting for Apple registration") : self.text("苹果注册失败：", "Apple registration failed: ") + apple)
@@ -114,7 +127,7 @@ private final class WyGramPushList: WyGramSettingsTableController {
             (self.text("苹果推送注册", "Apple registration"), appleText),
             (self.text("Telegram 登记", "Telegram registration"), serverText),
             (self.text("通知处理", "Notification processing"), bridgeText),
-            (self.text("最近收到推送", "Last extension delivery"), last.map { formatter.string(from: $0) } ?? self.text("暂无记录", "No record yet")),
+            (self.text("最近收到推送", "Last extension delivery"), lastText),
             (self.text("推送环境", "Push environment"), capabilities.environment ?? self.text("未读取到，沿用构建配置", "Unknown; using build setting")),
             (self.text("签名身份", "Signing identity"), identityText)
         ]
