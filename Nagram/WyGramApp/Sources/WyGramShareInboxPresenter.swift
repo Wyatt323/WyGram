@@ -123,7 +123,7 @@ final class WyGramShareInboxPresenter {
                 Queue.mainQueue().after(0.5) { coordinator?.finished() }
             }
         })
-        let controller = context.context.sharedContext.makeShareController(context: context.context, params: params)
+        let controller = context.context.sharedContext.makeShareScreen(context: context.context, params: params)
         self.controller = controller
         window.present(controller, on: .root, blockInteraction: false, completion: {})
         return true

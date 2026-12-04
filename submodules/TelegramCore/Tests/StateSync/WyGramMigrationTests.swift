@@ -118,6 +118,57 @@ final class WyGramMigrationTests: StateSyncTestCase {
         XCTAssertTrue(wygramGhostInputActivityAllowed(.speakingInGroupCall(timestamp: 1), settings: settings))
     }
 
+    func testHiddenPeerReadManagerSettlesQueuedPushWithoutSendingReceipt() {
+        let user = self.seedUserChat(200)
+        self.launchIdle()
+        let postbox = self.fixture.postbox!
+        self.fixture.seedReadState(peerId: user, maxIncomingReadId: 10, maxOutgoingReadId: 0, maxKnownId: 10, count: 0)
+        self.fixture.transaction { transaction in
+            transaction.setNeedsIncomingReadStatePush(user, thenSync: false)
+        }
+        _ = self.fixture.wait(wygramUpdateGhostModeSettings(postbox: postbox, { $0.hideReadReceipts = true }))
+        let before = self.server.requestNames
+        let manager = managedSynchronizePeerReadStates(network: self.network, postbox: postbox, stateManager: self.stateManager).start()
+        defer { manager.dispose() }
+        self.fixture.eventually {
+            let operation = self.fixture.wait(postbox.synchronizePeerReadStatesView() |> map { $0.operations[user] }) ?? nil
+            return operation == nil
+        }
+        self.server.flush()
+        XCTAssertEqual(self.server.requestNames, before)
+    }
+
+    func testHiddenThreadReadDoesNotCreatePendingReceipt() {
+        let channel = self.seedChannel(300, pts: 10, storedMessageId: nil)
+        let postbox = self.fixture.postbox!
+        _ = self.fixture.wait(wygramUpdateGhostModeSettings(postbox: postbox, { $0.hideReadReceipts = true }))
+        let pending = self.fixture.transaction { transaction -> [PendingThreadReads.Item] in
+            addPendingThreadRead(transaction: transaction, peerId: channel, threadId: 5, maxId: 20)
+            return transaction.getPreferencesEntry(key: PreferencesKeys.pendingThreadReads)?.get(PendingThreadReads.self)?.items ?? []
+        }
+        XCTAssertEqual(pending, [])
+    }
+
+    func testHiddenThreadReadManagerSettlesPreviouslyQueuedReceipt() {
+        self.launchIdle()
+        let channel = self.seedChannel(300, pts: 10, storedMessageId: nil)
+        let postbox = self.fixture.postbox!
+        self.fixture.transaction { transaction in
+            addPendingThreadRead(transaction: transaction, peerId: channel, threadId: 5, maxId: 20)
+        }
+        _ = self.fixture.wait(wygramUpdateGhostModeSettings(postbox: postbox, { $0.hideReadReceipts = true }))
+        let before = self.server.requestNames
+        let manager = managedThreadReadPushes(postbox: postbox, network: self.network, stateManager: self.stateManager).start()
+        defer { manager.dispose() }
+        self.fixture.eventually {
+            return self.fixture.transaction { transaction -> Bool in
+                return (transaction.getPreferencesEntry(key: PreferencesKeys.pendingThreadReads)?.get(PendingThreadReads.self)?.items ?? []).isEmpty
+            } ?? false
+        }
+        self.server.flush()
+        XCTAssertEqual(self.server.requestNames, before)
+    }
+
     func testCompleteTimedPhotoSurvivesExpirationAndUsesDataPartAfterCacheRemoval() throws {
         let user = self.seedUserChat(200)
         let id = self.messageId(user, 20)

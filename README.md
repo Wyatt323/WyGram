@@ -1,8 +1,8 @@
-# WyGram 1.1.11
+# WyGram 1.1.12
 
-本地定制版已合入 NextAlone/Nagram-iOS 至 `c0510b05dcba4f9b2d920a4ccf8723c19c3b9c2a` 的更新，包含 WyGram 的消息记录、照片保留、幽灵模式、复读、当前会话转发、分享、在线更新与固定品牌资源。主设置入口为「WyGram」及「WyGram 在线更新」。
+本地定制版已合入 NextAlone/Nagram-iOS 至 `5a1076d241e01af93648745c63353e6796399e59` 的更新，包含 WyGram 的消息记录、照片保留、幽灵模式、复读、当前会话转发、分享、在线更新与固定品牌资源。主设置入口为「WyGram」及「WyGram 在线更新」。
 
-本轮交付 `WyGram 1.1.11.ipa`，构建号 33。应用 ID 沿用原版的 `xyz.nextalone.nagram`，API 采用作者原始发行包中核对的 Nagram 配置。本机配置为被忽略的 `build-input/nagram-original-identity.json`。迁移与 LCSign 后签名构建方式见 [本地构建说明](docs/wygram-nagram-migration.md)。
+本轮交付 `WyGram 1.1.12.ipa`，构建号 34。应用 ID 沿用原版的 `xyz.nextalone.nagram`，API 采用作者原始发行包中核对的 Nagram 配置。本机配置为被忽略的 `build-input/nagram-original-identity.json`。迁移与 LCSign 后签名构建方式见 [本地构建说明](docs/wygram-nagram-migration.md)。
 
 本版修正签名信息解析并按实际 iCloud 权限启用云端接口，增加启动阶段记录与启动未完成后的诊断页面。手机启动问题仍需安装验证。
 
