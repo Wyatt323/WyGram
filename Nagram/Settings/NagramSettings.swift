@@ -591,6 +591,9 @@ public final class NagramSettings {
     /// 底栏没有设置入口时，隐藏首页顶部补上的设置按钮（默认关）
     @NagramDefault("nagram.hideChatListSettingsButton", false)
     public var hideChatListSettingsButton: Bool
+    /// 隐藏首页顶部的代理按钮（默认关 = 原生）
+    @NagramDefault("nagram.hideChatListProxyButton", false)
+    public var hideChatListProxyButton: Bool
     /// 自定义首页标题；留空 = 原生「聊天」。
     @NagramDefault("nagram.chatListTitle", "")
     public var chatListTitle: String
@@ -1053,13 +1056,14 @@ public extension NagramSettings {
     /// 下载分片大小：按加速档位放大（接入 TelegramCore FetchV2）。仿 SG getSGDownloadPartSize。
     func downloadPartSize(default defaultValue: Int64, fileSize: Int64?) -> Int64 {
         let smallFileThreshold: Int64 = 1 * 1024 * 1024
+        guard let fileSize, fileSize > smallFileThreshold else {
+            return defaultValue
+        }
         switch downloadSpeedBoost {
         case "medium":
-            if let fileSize, fileSize <= smallFileThreshold { return defaultValue }
-            return 512 * 1024
+            return max(defaultValue, 256 * 1024)
         case "maximum":
-            if let fileSize, fileSize <= smallFileThreshold { return defaultValue }
-            return 1024 * 1024
+            return max(defaultValue, 512 * 1024)
         default:
             return defaultValue
         }
@@ -1068,8 +1072,8 @@ public extension NagramSettings {
     /// 下载最大并发分片数：按加速档位放大。仿 SG getSGMaxPendingParts。
     func maxPendingDownloadParts(default defaultValue: Int) -> Int {
         switch downloadSpeedBoost {
-        case "medium": return 8
-        case "maximum": return 12
+        case "medium": return max(defaultValue, 6)
+        case "maximum": return max(defaultValue, 8)
         default: return defaultValue
         }
     }

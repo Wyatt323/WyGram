@@ -490,6 +490,9 @@
 "Nagram.BottomBarLayout.ComposeButton" = "新增對話按鈕";
 "Nagram.BottomBarLayout.SettingsButton" = "設定按鈕";
 "Nagram.BottomBarLayout.SettingsButton.Footer" = "底欄沒有設定入口時，首頁頂部會顯示設定按鈕。隱藏後可長按首頁標題進入設定。";
+"Nagram.BottomBarLayout.ProxyButton" = "代理按鈕";
+"Nagram.BottomBarLayout.HideSettingsButton.Title" = "隱藏設定按鈕？";
+"Nagram.BottomBarLayout.HideSettingsButton.Text" = "目前底欄沒有設定入口。隱藏頂部設定按鈕後，仍可透過長按首頁標題或打開 https://t.me/nasettings/ 進入設定。";
 "Nagram.SettingsPageItems" = "設定頁佈局";
 "Nagram.SettingsPageItems.Reset" = "重置設定頁佈局";
 "Nagram.SettingsPageItems.Footer" = "關閉的項目不會出現在設定頁，WyGram 入口始終顯示。部分項目只在符合條件時出現。";
@@ -744,3 +747,7 @@
 "WyGram.Notification.Footer" = "關閉提醒需要簽名具備通知過濾權限；不支援時改為靜音。遠端推播仍需可用的伺服器設定。";
 
 "WyGram.KeywordFilters" = "關鍵字過濾";
+
+"Nagram.Passkeys.UnsupportedTitle" = "無法使用通行密鑰";
+"Nagram.Passkeys.UnsupportedText" = "受 Apple Associated Domains（telegram.org）簽名限制，第三方用戶端無法建立通行密鑰。請前往官方 Telegram 用戶端新增；已有的通行密鑰仍可在此查看或刪除。";
+"Nagram.Passkeys.LoginUnsupportedText" = "受 Apple Associated Domains（telegram.org）簽名限制，第三方用戶端無法使用通行密鑰登入，請使用手機號碼或 QR 碼登入。";

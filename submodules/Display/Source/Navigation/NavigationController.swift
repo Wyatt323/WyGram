@@ -387,7 +387,8 @@ open class NavigationController: UINavigationController, ContainableController, 
         // With the status bar in a corner (iPhone Duo), a scroll-to-top view across the top would sit on
         // the navigation bar and swallow taps on its buttons; the 1pt global view above the screen stays
         // the scroll-to-top target instead.
-        guard let window = self.view.window, let rootContainer = self.rootContainer, !layout.statusBarIsInCorner else {
+        // MARK: NAGRAM — disable window-level ScrollToTopView while inCallStatusBar is visible so taps on the call banner are not swallowed.
+        guard let window = self.view.window, let rootContainer = self.rootContainer, !layout.statusBarIsInCorner, self.inCallStatusBar == nil else {
             (self.globalScrollToTopNode?.view as? ScrollToTopView)?.scrollsToTop = true
             self.windowScrollToTopProxyViews?.update(window: nil, mode: .disabled, referenceView: nil)
             return
@@ -793,13 +794,14 @@ open class NavigationController: UINavigationController, ContainableController, 
                 let controllerStatusBarStyle = overlayContainer.controller.statusBar.statusBarStyle
                 switch controllerStatusBarStyle {
                 case .Black, .White, .Hide:
+                    // MARK: NAGRAM
                     if topVisibleOverlayContainerWithStatusBar == nil {
                         topVisibleOverlayContainerWithStatusBar = overlayContainer
-                    }
-                    if case .Hide = controllerStatusBarStyle {
-                        statusBarHidden = true
-                    } else {
-                        statusBarHidden = overlayContainer.controller.statusBar.alpha.isZero
+                        if case .Hide = controllerStatusBarStyle {
+                            statusBarHidden = true
+                        } else {
+                            statusBarHidden = overlayContainer.controller.statusBar.alpha.isZero
+                        }
                     }
                 case .Ignore:
                     break
@@ -846,13 +848,14 @@ open class NavigationController: UINavigationController, ContainableController, 
                 let controllerStatusBarStyle = overlayContainer.controller.statusBar.statusBarStyle
                 switch controllerStatusBarStyle {
                 case .Black, .White, .Hide:
+                    // MARK: NAGRAM
                     if topVisibleOverlayContainerWithStatusBar == nil {
                         topVisibleOverlayContainerWithStatusBar = overlayContainer
-                    }
-                    if case .Hide = controllerStatusBarStyle {
-                        statusBarHidden = true
-                    } else {
-                        statusBarHidden = overlayContainer.controller.statusBar.alpha.isZero
+                        if case .Hide = controllerStatusBarStyle {
+                            statusBarHidden = true
+                        } else {
+                            statusBarHidden = overlayContainer.controller.statusBar.alpha.isZero
+                        }
                     }
                 case .Ignore:
                     break
@@ -967,10 +970,13 @@ open class NavigationController: UINavigationController, ContainableController, 
                             if topVisibleModalContainerWithStatusBar == nil {
                                 topVisibleModalContainerWithStatusBar = modalContainer
                             }
-                            if case .Hide = controllerStatusBarStyle {
-                                statusBarHidden = true
-                            } else {
-                                statusBarHidden = false
+                            // MARK: NAGRAM
+                            if topVisibleOverlayContainerWithStatusBar == nil {
+                                if case .Hide = controllerStatusBarStyle {
+                                    statusBarHidden = true
+                                } else {
+                                    statusBarHidden = false
+                                }
                             }
                         case .Ignore:
                             break
@@ -1340,12 +1346,13 @@ open class NavigationController: UINavigationController, ContainableController, 
             statusBarStyle = .White
         }
         
-        if let topVisibleOverlayContainerWithStatusBar = topVisibleOverlayContainerWithStatusBar {
-            statusBarStyle = topVisibleOverlayContainerWithStatusBar.controller.statusBar.statusBarStyle
-        }
-        
+        // MARK: NAGRAM
         if let topVisibleModalContainerWithStatusBar = topVisibleModalContainerWithStatusBar {
             statusBarStyle = topVisibleModalContainerWithStatusBar.container.statusBarStyle
+        }
+        
+        if let topVisibleOverlayContainerWithStatusBar = topVisibleOverlayContainerWithStatusBar {
+            statusBarStyle = topVisibleOverlayContainerWithStatusBar.controller.statusBar.statusBarStyle
         }
         
         if self.currentStatusBarExternalHidden {

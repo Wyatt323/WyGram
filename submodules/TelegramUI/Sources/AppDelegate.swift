@@ -251,6 +251,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
     private var windowRootController: UIViewController!
     private var startupSceneReady = false
     private var startupInterfaceReady = false
+    private var pendingLaunchNativeControllers: [UIViewController] = []
     private var statusBarHost: ApplicationStatusBarHost?
     private var dataImportSplash: LegacyDataImportSplash?
     private var memoryUsageOverlayView: UILabel?
@@ -322,7 +323,6 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
     private var applicationDataStorage: ApplicationDataStorage?
     private let shareInboxPresenter = WyGramShareInboxPresenter()
     private let updatePresenter = WyGramUpdatePresenter()
-    private var pendingStartupController: UIViewController?
     private func urlSession(identifier: String) -> URLSession {
         if let existingSession = self.urlSessions.first(where: { $0.configuration.identifier == identifier }) {
             return existingSession
@@ -373,7 +373,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         if self.window?.windowScene != nil {
             self.mainWindow.presentNative(controller)
         } else {
-            self.pendingStartupController = controller
+            self.pendingLaunchNativeControllers.append(controller)
         }
     }
 
@@ -406,10 +406,24 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         self.nativeWindow = window
         window.makeKeyAndVisible()
         self.mainWindow?.updateDeviceMetrics()
-        if let controller = self.pendingStartupController {
-            self.pendingStartupController = nil
+        if self.mainWindow?.viewController == nil {
+            switch scene.traitCollection.userInterfaceStyle {
+            case .light, .unspecified:
+                self.mainWindow?.hostView.containerView.backgroundColor = UIColor.white
+            default:
+                self.mainWindow?.hostView.containerView.backgroundColor = UIColor.black
+            }
+        }
+        if !self.pendingLaunchNativeControllers.isEmpty {
+            let pendingControllers = self.pendingLaunchNativeControllers
+            self.pendingLaunchNativeControllers.removeAll()
             DispatchQueue.main.async { [weak self] in
-                self?.mainWindow.presentNative(controller)
+                guard let self, self.window != nil else {
+                    return
+                }
+                for controller in pendingControllers {
+                    self.mainWindow?.presentNative(controller)
+                }
             }
         }
         self.startupSceneReady = true
