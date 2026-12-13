@@ -143,6 +143,11 @@
 "Nagram.MessagePlaceholderInSaved" = "Here are your Saved Messages chats";
 "Nagram.MessagePlaceholderInArchived" = "Here are your Archived chats";
 "Nagram.ChatListCompact" = "Compact Chat Layout";
+"Nagram.ChatListRowSize" = "Chat List Row Size";
+"Nagram.ChatListRowSize.compact" = "Compact";
+"Nagram.ChatListRowSize.small" = "Small";
+"Nagram.ChatListRowSize.medium" = "Medium";
+"Nagram.ChatListRowSize.standard" = "Original";
 "Nagram.PanguOnReceiving" = "Enable Pangu on Receiving";
 "Nagram.PanguInfo" = "Paranoid text spacing for good readability, automatically inserting spaces between CJK, half-width English, digits, and symbols.";
 "Nagram.HideReactions" = "Hide Reactions";
@@ -207,6 +212,18 @@
 "Nagram.ChatListSwipeAction.switch" = "Switch Folders";
 "Nagram.ChatListSwipeAction.quick" = "Quick Actions";
 "Nagram.ChatListSwipeAction.none" = "None";
+"Nagram.ChatSwipeButtons" = "Chat Swipe Buttons";
+"Nagram.ChatSwipeButtons.swipeRight" = "Swipe Right";
+"Nagram.ChatSwipeButtons.swipeLeft" = "Swipe Left";
+"Nagram.ChatSwipeButtons.hidden" = "Hidden";
+"Nagram.ChatSwipeButtons.read" = "Mark Read / Unread";
+"Nagram.ChatSwipeButtons.pin" = "Pin / Unpin";
+"Nagram.ChatSwipeButtons.mute" = "Mute / Unmute";
+"Nagram.ChatSwipeButtons.delete" = "Delete";
+"Nagram.ChatSwipeButtons.archive" = "Archive / Unarchive";
+"Nagram.ChatSwipeButtons.Empty" = "No buttons for this direction";
+"Nagram.ChatSwipeButtons.Reset" = "Restore Default Layout";
+"Nagram.ChatSwipeButtons.Footer" = "Drag the handles to reorder buttons. Each group lists buttons from left to right as they appear in Chats. Tap an action to change its swipe direction, or turn it off to hide it.";
 "Nagram.ShowArchiveInFolders" = "Show Archive in Folders";
 "Nagram.OpenArchiveOnPull" = "Open Archive on Pull";
 "Nagram.HideChannelBottomButton" = "Hide Channel Bottom Panel";
@@ -312,6 +329,8 @@
 "Nagram.MessageMenu.Item.stopPoll" = "Stop Poll";
 "Nagram.MessageMenu.Item.copyLink" = "Copy Link";
 "Nagram.MessageMenu.Item.saveGif" = "Save GIF";
+"Nagram.MessageMenu.SaveGifToCameraRoll" = "Save GIF to Photos";
+"Nagram.MessageMenu.SaveToPhotosFailed" = "Could not save to Photos";
 "Nagram.MessageMenu.Item.editSticker" = "Edit Sticker";
 "Nagram.MessageMenu.Item.viewStickerPack" = "View Sticker Pack";
 "Nagram.MessageMenu.Item.saveToSavedMessages" = "Save to Saved Messages";
@@ -407,6 +426,7 @@
 "Nagram.CommonGroupMessages.Searching" = "Searching {searched} of {total} common groups…";
 "Nagram.CommonGroupMessages.Searched" = "Searched {total} common groups";
 "Nagram.CommonGroupMessages.Empty" = "No recent messages in common groups";
+"Nagram.CommonGroupMessages.GroupByChat" = "Group by Chat";
 "Nagram.GroupProfileSettings" = "Customize Group Profile Items";
 "Nagram.GroupProfileSettings.Footer" = "Only selected items that are available for the current group and your permissions will be shown.";
 "Nagram.GroupProfileSettings.Item.groupType" = "Group Type";
@@ -430,7 +450,7 @@
 "Nagram.PrivateNewContactDefaults" = "Add Contacts Without Sharing or Syncing";
 "Nagram.PrivateNewContactDefaults.Footer" = "When you add a contact, “Share My Phone Number” and “Sync Contact to Phone” start turned off. You can turn either option on for that contact.";
 "Nagram.ConfirmCalls" = "Confirm Before Calling";
-"Nagram.HideTabBarPermissionWarnings" = "Hide Tab Bar Permission Warnings";
+"Nagram.HideTabBarPermissionWarnings" = "Hide Permission Warning Badges";
 "Nagram.HideContactsLimitedAccessBanner" = "Hide Limited Contacts Access Banner";
 "Nagram.HideStories" = "Hide Stories";
 "Nagram.Section.Stories" = "Stories";

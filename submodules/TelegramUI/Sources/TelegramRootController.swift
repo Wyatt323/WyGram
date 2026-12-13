@@ -40,12 +40,15 @@ import NagramSettings
 import NagramSettingsSignal
 
 // MARK: NAGRAM
-private func updateNagramGlassOverlayTransparencySettings() {
+private func updateNagramGlassOverlayTransparencySettings(notify: Bool = false) {
     currentGlassOverlayTransparencySettings = {
         return GlassOverlayTransparencySettings(
             followsSystemTransparency: NagramSettings.shared.glassTransparencyFollowsSystem,
             tintStrength: CGFloat(NagramSettings.shared.glassTransparencyFactor)
         )
+    }
+    if notify {
+        NotificationCenter.default.post(name: glassOverlayTransparencySettingsDidChangeNotification, object: nil)
     }
 }
 
@@ -156,8 +159,8 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
             strongSelf.updateRootControllers(showCallsTab: strongSelf.rootShowCallsTab, showNewsTab: strongSelf.rootShowNewsTab)
         })
         self.nagramGlassTransparencyDisposable = (nagramGlassTransparencySignal()
-        |> deliverOnMainQueue).startStrict(next: { [weak self] _ in
-            updateNagramGlassOverlayTransparencySettings()
+        |> deliverOnMainQueue).startStrict(next: { [weak self] version in
+            updateNagramGlassOverlayTransparencySettings(notify: version > 0)
             guard let strongSelf = self else {
                 return
             }
@@ -174,10 +177,11 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
         })
         
         if context.sharedContext.applicationBindings.isMainApp {
+            // MARK: NAGRAM — WyGram keeps its fixed badge visible while the app is active.
             self.applicationInFocusDisposable = (context.sharedContext.applicationBindings.applicationIsActive
             |> distinctUntilChanged
-            |> deliverOn(Queue.mainQueue())).startStrict(next: { value in
-                context.sharedContext.mainWindow?.setForceBadgeHidden(!value)
+            |> deliverOnMainQueue).startStrict(next: { isVisible in
+                context.sharedContext.mainWindow?.setForceBadgeHidden(!isVisible)
             })
             
             self.storyUploadEventsDisposable = (context.engine.messages.allStoriesUploadEvents()

@@ -219,6 +219,9 @@ public final class NagramSettings {
     public static let videoSeekIntervalOptions: [Int32] = [5, 10, 15, 30, 60]
     public static let messageDoubleTapSameAsUnified = "sameAsUnified"
     public static let chineseScriptModeKey = "nagram.chineseScriptMode"
+    public static let chatListRowSizeKey = "nagram.chatListRowSize"
+    public static let legacyChatListCompactKey = "nagram.chatListCompact"
+    public static let chatListMessagePreviewStyleKey = "nagram.chatListMessagePreviewStyle"
 
     public static func isICloudSyncEnabled(defaults: UserDefaults = NagramDemoMode.userDefaults) -> Bool {
         return NagramSettingsCloudSync.isEnabled(defaults: defaults)
@@ -616,11 +619,20 @@ public final class NagramSettings {
     @NagramDefault("nagram.chatListFolderTabDisplayMode", NagramChatListFolderTabDisplayMode.text.rawValue)
     public var chatListFolderTabDisplayMode: String
     /// 对话列表消息预览样式（"three" / "two"）
-    @NagramDefault("nagram.chatListMessagePreviewStyle", NagramChatListMessagePreviewStyle.three.rawValue)
+    @NagramDefault(NagramSettings.chatListMessagePreviewStyleKey, NagramChatListMessagePreviewStyle.three.rawValue)
     public var chatListMessagePreviewStyle: String
-    /// 紧凑对话列表（压缩列表行高）
-    @NagramDefault("nagram.chatListCompact", false)
-    public var chatListCompact: Bool
+    public var chatListRowSize: NagramChatListRowSize {
+        get {
+            let defaults = NagramDemoMode.userDefaults
+            if let value = defaults.string(forKey: Self.chatListRowSizeKey), let size = NagramChatListRowSize(rawValue: value) {
+                return size
+            }
+            return defaults.bool(forKey: Self.legacyChatListCompactKey) ? .compact : .standard
+        }
+        set {
+            NagramSettingsCloudSync.shared.set(newValue.rawValue, forKey: Self.chatListRowSizeKey)
+        }
+    }
     /// 最近会话快捷入口
     @NagramDefault("nagram.recentChatsEnabled", false)
     public var recentChatsEnabled: Bool
@@ -777,7 +789,8 @@ public final class NagramSettings {
     public var disableChatAvatarStoriesEffective: Bool {
         return self.hideStories || self.disableChatAvatarStories
     }
-    /// 隐藏标签栏上的权限警告
+
+    /// 隐藏标签栏和设置列表中的通知、联系人权限警告角标
     @NagramDefault("nagram.hideTabBarPermissionWarnings", false)
     public var hideTabBarPermissionWarnings: Bool
     /// 隐藏联系人页「已限制访问通讯录」提示条（默认关 = 保持原生）
@@ -931,16 +944,16 @@ public extension NagramSettings {
     }
 
     var chatListMessagePreviewStyleMode: NagramChatListMessagePreviewStyle {
-        if self.chatListCompact {
-            if self.chatListMessagePreviewStyle != NagramChatListMessagePreviewStyle.two.rawValue {
-                self.chatListMessagePreviewStyle = NagramChatListMessagePreviewStyle.two.rawValue
-            }
+        let size = self.chatListRowSize
+        guard size.allowsThreeLinePreview else {
             return .two
         }
-        if NagramDemoMode.userDefaults.object(forKey: "nagram.chatListMessagePreviewStyle") == nil, let legacyValue = NagramDemoMode.userDefaults.string(forKey: "nagram.chatListLines"), let legacyMode = NagramChatListMessagePreviewStyle(rawValue: legacyValue) {
-            return legacyMode
+        let defaults = NagramDemoMode.userDefaults
+        let storedValue = defaults.string(forKey: Self.chatListMessagePreviewStyleKey) ?? defaults.string(forKey: "nagram.chatListLines")
+        if let storedValue, let style = NagramChatListMessagePreviewStyle(rawValue: storedValue) {
+            return style
         }
-        return NagramChatListMessagePreviewStyle(rawValue: self.chatListMessagePreviewStyle) ?? .three
+        return size == .standard ? .three : .two
     }
 
     var glassTransparencyModeValue: NagramGlassTransparencyMode {
@@ -1088,12 +1101,42 @@ public extension NagramSettings {
         }
     }
 
-    /// 下载最大并发分片数：按加速档位放大。仿 SG getSGMaxPendingParts。
+    /// 下载最大并发分片数（MtProtoKit 路径）：按加速档位放大。
     func maxPendingDownloadParts(default defaultValue: Int) -> Int {
         switch downloadSpeedBoost {
-        case "medium": return max(defaultValue, 6)
-        case "maximum": return max(defaultValue, 8)
+        case "medium": return max(defaultValue, 10)
+        case "maximum": return max(defaultValue, 16)
         default: return defaultValue
+        }
+    }
+
+    /// Rust 引擎初始自适应窗口：缩短冷启动爬坡。
+    func fastDownloadInitialWindow(default defaultValue: Int) -> Int {
+        switch downloadSpeedBoost {
+        case "medium": return max(defaultValue, 12)
+        case "maximum": return max(defaultValue, 24)
+        default: return defaultValue
+        }
+    }
+
+    /// Rust 引擎主 DC 单文件最大并发分片上限。
+    func fastDownloadMasterPendingParts(default defaultValue: Int) -> Int {
+        switch downloadSpeedBoost {
+        case "medium": return max(defaultValue, 20)
+        case "maximum": return max(defaultValue, 24)
+        default: return defaultValue
+        }
+    }
+
+    /// 主 DC 下载连接池上限（单连接请求数, 每 DC 连接数）。
+    func mainDownloadPoolLimits(default defaultLimits: (requestsPerWorker: Int, workersPerTarget: Int)) -> (requestsPerWorker: Int, workersPerTarget: Int) {
+        switch downloadSpeedBoost {
+        case "medium":
+            return (max(defaultLimits.requestsPerWorker, 3), max(defaultLimits.workersPerTarget, 6))
+        case "maximum":
+            return (max(defaultLimits.requestsPerWorker, 3), max(defaultLimits.workersPerTarget, 8))
+        default:
+            return defaultLimits
         }
     }
 }

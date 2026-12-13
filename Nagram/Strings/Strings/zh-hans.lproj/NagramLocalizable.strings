@@ -143,6 +143,11 @@
 "Nagram.MessagePlaceholderInSaved" = "这里是您的收藏夹会话";
 "Nagram.MessagePlaceholderInArchived" = "这里是您的归档会话";
 "Nagram.ChatListCompact" = "紧凑会话布局";
+"Nagram.ChatListRowSize" = "会话行大小";
+"Nagram.ChatListRowSize.compact" = "紧凑";
+"Nagram.ChatListRowSize.small" = "较小";
+"Nagram.ChatListRowSize.medium" = "适中";
+"Nagram.ChatListRowSize.standard" = "原始";
 "Nagram.PanguOnReceiving" = "接收消息 Pangu 化";
 "Nagram.PanguInfo" = "使文字更具可读性。在 CJK（中文、日文、韩文）、半宽英文、数字和符号字符之间自动插入空格。";
 "Nagram.HideReactions" = "隐藏消息反应";
@@ -207,6 +212,18 @@
 "Nagram.ChatListSwipeAction.switch" = "切换";
 "Nagram.ChatListSwipeAction.quick" = "快捷";
 "Nagram.ChatListSwipeAction.none" = "无";
+"Nagram.ChatSwipeButtons" = "侧滑按钮";
+"Nagram.ChatSwipeButtons.swipeRight" = "向右滑动";
+"Nagram.ChatSwipeButtons.swipeLeft" = "向左滑动";
+"Nagram.ChatSwipeButtons.hidden" = "隐藏";
+"Nagram.ChatSwipeButtons.read" = "标为已读 / 未读";
+"Nagram.ChatSwipeButtons.pin" = "置顶 / 取消置顶";
+"Nagram.ChatSwipeButtons.mute" = "静音 / 开启通知";
+"Nagram.ChatSwipeButtons.delete" = "删除";
+"Nagram.ChatSwipeButtons.archive" = "归档 / 取消归档";
+"Nagram.ChatSwipeButtons.Empty" = "这个方向没有按钮";
+"Nagram.ChatSwipeButtons.Reset" = "恢复默认布局";
+"Nagram.ChatSwipeButtons.Footer" = "拖动右侧手柄可调整顺序。每组从上到下对应按钮在对话列表中从左到右的位置。轻点操作名称可更换滑动方向，关闭开关可隐藏按钮。";
 "Nagram.ShowArchiveInFolders" = "文件夹显示归档";
 "Nagram.OpenArchiveOnPull" = "下拉归档自动进入";
 "Nagram.HideChannelBottomButton" = "隐藏频道底部面板";
@@ -312,6 +329,8 @@
 "Nagram.MessageMenu.Item.stopPoll" = "停止投票";
 "Nagram.MessageMenu.Item.copyLink" = "复制链接";
 "Nagram.MessageMenu.Item.saveGif" = "保存 GIF";
+"Nagram.MessageMenu.SaveGifToCameraRoll" = "保存 GIF 到相册";
+"Nagram.MessageMenu.SaveToPhotosFailed" = "保存到相册失败";
 "Nagram.MessageMenu.Item.editSticker" = "编辑贴纸";
 "Nagram.MessageMenu.Item.viewStickerPack" = "查看贴纸包";
 "Nagram.MessageMenu.Item.saveToSavedMessages" = "保存到收藏夹";
@@ -407,6 +426,7 @@
 "Nagram.CommonGroupMessages.Searching" = "正在搜索共同群 {searched} / {total}…";
 "Nagram.CommonGroupMessages.Searched" = "已搜索 {total} 个共同群";
 "Nagram.CommonGroupMessages.Empty" = "共同群中没有近期发言";
+"Nagram.CommonGroupMessages.GroupByChat" = "按群组合并";
 "Nagram.GroupProfileSettings" = "自定义群资料页设置项";
 "Nagram.GroupProfileSettings.Footer" = "仅显示已选择且当前群组与账号权限允许的项目。";
 "Nagram.GroupProfileSettings.Item.groupType" = "群组类型";
@@ -430,7 +450,7 @@
 "Nagram.PrivateNewContactDefaults" = "新增联系人时默认关闭分享和同步";
 "Nagram.PrivateNewContactDefaults.Footer" = "添加联系人时，分享自己的手机号和保存到手机通讯录这两个选项默认关闭。你可以为当前联系人单独开启任一选项。";
 "Nagram.ConfirmCalls" = "通话前确认";
-"Nagram.HideTabBarPermissionWarnings" = "隐藏标签栏权限警告";
+"Nagram.HideTabBarPermissionWarnings" = "隐藏权限警告角标";
 "Nagram.HideContactsLimitedAccessBanner" = "隐藏通讯录受限访问提示";
 "Nagram.HideStories" = "隐藏动态";
 "Nagram.Section.Stories" = "动态";
