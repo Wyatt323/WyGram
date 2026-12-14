@@ -1,10 +1,10 @@
-# WyGram 1.1.15
+# WyGram 1.1.16
 
-本地定制版已合入 NextAlone/Nagram-iOS 至 `5a80254d88e7993f846c0a287820d3e6384a11a3` 的更新，包含 WyGram 的消息记录、照片保留、幽灵模式、复读、当前会话转发、分享、在线更新与固定品牌资源。主设置入口为「WyGram」及「WyGram 在线更新」。
+本地定制版已合入 NextAlone/Nagram-iOS 至 `70de8619f463493ff298e407ad48297220b1452a` 的更新，包含 WyGram 的消息记录、照片保留、幽灵模式、复读、当前会话转发、分享、在线更新与固定品牌资源。主设置入口为「WyGram」及「WyGram 在线更新」。
 
-本轮交付 `WyGram 1.1.15.ipa`，构建号 37。应用 ID 沿用原版的 `xyz.nextalone.nagram`，API 采用作者原始发行包中核对的 Nagram 配置。本机配置为被忽略的 `build-input/nagram-original-identity.json`。迁移与 LCSign 后签名构建方式见 [本地构建说明](docs/wygram-nagram-migration.md)。
+本轮交付 `WyGram 1.1.16.ipa`，构建号 38。应用 ID 沿用原版的 `xyz.nextalone.nagram`，API 采用作者原始发行包中核对的 Nagram 配置。本机配置为被忽略的 `build-input/nagram-original-identity.json`。迁移与 LCSign 后签名构建方式见 [本地构建说明](docs/wygram-nagram-migration.md)。
 
-本版支持自定义聊天列表行高和侧滑按钮、按群组查看共同群消息、将动图保存为 GIF，并同步下载加速、玻璃效果和权限警告角标修复。顶部保留固定 WyGram 徽标。
+本版同步了来电通知修复。当系统通话集成（CallKit）不可用时，单人和群组来电保留普通通知，并取消旧的 VoIP 推送登记。普通消息的推送登记和 WyGram 的通知预览、应用锁及处理时限逻辑保持不变。
 
 以下保留 Nagram 上游项目说明及版权信息。
 
